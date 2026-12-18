@@ -139,7 +139,7 @@ class ResponsesStoreFS implements ResponsesStore {
 	public function getLastResponseTimestampOfStudies(): array {
 		// The newest upload of each study (seconds). A study without any falls back to when it was last saved.
 		$newest = [];
-		if(is_file(CollectedDataDb::path())) {
+		if(CollectedDataDb::exists()) {
 			foreach(CollectedDataDb::connection()->query('SELECT study_id, MAX(received_at) AS newest FROM responses GROUP BY study_id') as $row)
 				$newest[(int) $row['study_id']] = intdiv((int) $row['newest'], 1000);
 		}
@@ -284,7 +284,7 @@ class ResponsesStoreFS implements ResponsesStore {
 			if ($file[0] != '.' && $file != PathsFS::FILENAME_EVENTS && $file != PathsFS::FILENAME_WEB_ACCESS)
 				$list[$file] = true;
 		}
-		if(is_file(CollectedDataDb::path())) {
+		if(CollectedDataDb::exists()) {
 			$stmt = CollectedDataDb::connection()->prepare('SELECT DISTINCT questionnaire_id FROM responses WHERE study_id = ? AND kind = ? AND questionnaire_id IS NOT NULL');
 			$stmt->execute([$studyId, CollectedDataDb::KIND_QUESTIONNAIRE]);
 			foreach($stmt->fetchAll(\PDO::FETCH_COLUMN) as $id)

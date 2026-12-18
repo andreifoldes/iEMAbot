@@ -231,7 +231,7 @@ class QuestionTypeIntegrityTest extends SqliteIntegrityTestCase {
 		$this->createQuestionnaireStudy([['name' => 'q', 'responseType' => 'text_input']]);
 		$this->assertAccepted($this->sendQuestionnaire(['q' => 'before'], 1));
 		// every insert fails like a full disk or an I/O error would
-		CollectedDataDb::connection()->exec("CREATE TRIGGER outage BEFORE INSERT ON responses BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END");
+		\testConfigs\TestDb::failWrites(CollectedDataDb::connection(), 'outage', 'INSERT', 'responses');
 
 		$this->assertAccepted($this->sendQuestionnaire(['q' => 'during the outage'], 2));
 
@@ -240,7 +240,7 @@ class QuestionTypeIntegrityTest extends SqliteIntegrityTestCase {
 		$this->assertSame(2, Spool::pendingCount(self::STUDY), 'the answer and its event wait in the spool');
 		$this->assertFalse((new CollectedDataReconcile(CollectedDataDb::connection()))->run()['consistent'], 'the reconcile must notice the gap');
 
-		CollectedDataDb::connection()->exec('DROP TRIGGER outage');
+		\testConfigs\TestDb::restoreWrites(CollectedDataDb::connection(), 'outage');
 		$this->assertSame(['imported' => 2, 'remaining' => 0], Spool::import(CollectedDataDb::connection()));
 		$this->assertSame(['before', 'during the outage'], array_column($this->csvRows($id), 'q'), 'the researcher gets every answer');
 		$this->assertStoresAgree($id, 2);
@@ -249,6 +249,7 @@ class QuestionTypeIntegrityTest extends SqliteIntegrityTestCase {
 	}
 
 	public function test_nothing_is_lost_when_the_database_file_is_unusable() {
+		\testConfigs\TestDb::skipUnlessSqlite($this);
 		$this->createQuestionnaireStudy([['name' => 'q', 'responseType' => 'text_input']]);
 		CollectedDataDb::reset();
 		$broken = CollectedDataDb::path();

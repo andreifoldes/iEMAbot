@@ -30,6 +30,13 @@ test('sensingSettings: null when the study senses nothing, defaults and clamping
   assert.equal(s?.usage, 'both');
 });
 
+test('sensingSettings: a study that collects only the newer sensors has settings too (the Settings page and upload rule apply)', () => {
+  assert.notEqual(sensingSettings(study({ phoneSensingBattery: true })), null);
+  assert.equal(sensingSettings(study({ phoneSensingWifi: true }))?.uploadNetwork, 'wifi_preferred');
+  assert.equal(sensingSettings(study({ phoneSensingLocation: true, phoneSensingUploadNetwork: 'wifi_only' }))?.uploadNetwork, 'wifi_only');
+  assert.equal(sensingSettings(study({ phoneSensingCalls: true, webLocalOnly: true })), null);
+});
+
 test('missingPermissions: only what the study needs and the device can provide', () => {
   const both = sensingSettings(study({ phoneSensingActivity: true, phoneSensingUsage: 'daily' }));
   assert.deepEqual(missingPermissions(both, status()), { activity: true, usage: true });
@@ -63,9 +70,18 @@ test('native: configure passes the settings, prompt times only for the accelerom
     server: 'https://x/', studyId: 7, userId: 'u', accessKey: 'k', deviceToken: getOrCreateDeviceToken(), light: true, activity: false, accelerometer: false,
     accelBeforeMin: 10, accelAfterMin: 10, accelHz: 20, usage: '', uploadNetwork: 'wifi_preferred', wifiFallbackHours: 24,
     promptTimes: [],
+    // the per-sensor settings and when each questionnaire can be answered (lib/sensingCapabilities.ts)
+    units: [{ unit: 'light', consent: 'required', window: 'response' }],
+    locationMinutes: 5, locationCoarse: false, wifiMinutes: 15, lightMinutes: 5,
+    promptWindows: [],
   });
   await configurePhoneSensing({ server: 'https://x/', study: study({ phoneSensingAccelerometer: true }), userId: 'u', accessKey: '', promptTimes: [5, 6] });
   assert.deepEqual((calls[1] as { promptTimes: number[] }).promptTimes, [5, 6]);
+  // Windows are passed on as they are, for every sensor that records around questionnaires.
+  await configurePhoneSensing({ server: 'https://x/', study: study({ phoneSensingBattery: true, phoneSensingOptional: ['battery'], phoneSensingWindowBattery: 'availability' }), userId: 'u', accessKey: '', promptTimes: [], promptWindows: [{ start: 10, end: 20 }] });
+  const battery = calls.splice(2, 1)[0] as { units: unknown[]; promptWindows: unknown[] };
+  assert.deepEqual(battery.units, [{ unit: 'battery', consent: 'optional', window: 'availability' }]);
+  assert.deepEqual(battery.promptWindows, [{ start: 10, end: 20 }]);
   // A study without sensing still configures, which stops whatever ran before.
   await configurePhoneSensing({ server: 'https://x/', study: study(), userId: 'u', accessKey: '', promptTimes: [5] });
   assert.equal((calls[2] as { light: boolean }).light, false);
@@ -74,6 +90,11 @@ test('native: configure passes the settings, prompt times only for the accelerom
   assert.equal(calls.length, 3);
   await recordPromptEvent(study({ phoneSensingActivity: true }), 'submitted', 1, 'Q');
   assert.deepEqual(calls[3], { event: 'submitted', questionnaireId: 1, questionnaire: 'Q' });
+  // a sensor that records only while answering needs the event too, even without prompt rows
+  await recordPromptEvent(study({ phoneSensingBattery: true, phoneSensingWindowBattery: 'response' }), 'opened', 2, 'Q2');
+  assert.deepEqual(calls[4], { event: 'opened', questionnaireId: 2, questionnaire: 'Q2' });
+  await recordPromptEvent(study({ phoneSensingBattery: true }), 'opened', 2, 'Q2'); // all day: nothing to tell it
+  assert.equal(calls.length, 5);
   await cancelPhoneSensing();
   assert.equal(calls.at(-1), 'cancel');
   delete (globalThis as Record<string, unknown>).Capacitor;

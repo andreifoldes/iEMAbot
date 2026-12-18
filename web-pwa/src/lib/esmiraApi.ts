@@ -13,6 +13,7 @@ import type { EsmiraStudy, WearableStatus } from '../types';
 import { flushAudioQueue, markAudioReady } from './audioUploads';
 import { flushKeystrokeQueue, markKeystrokesReady } from './keystrokeUploads';
 import { getApiRoot } from './serverRoot';
+import type { UnavailableReport } from './sensingReport.ts';
 import { deviceContext, deviceField, deviceQuery, isWrongDevice, noteRefusal, scopeKey } from './deviceBinding.ts';
 import { t } from './i18n.ts';
 import { pushSubscribePayload } from './pushSubscribePayload.ts';
@@ -210,6 +211,26 @@ export async function reportClientInfo(studyId: number, userId: string): Promise
     });
   } catch {
     /* best-effort — telemetry must not affect the participant */
+  }
+}
+
+/**
+ * Web app only: tell the server which phone sensors this platform cannot sense (sensor state `unavailable`,
+ * lib/sensingReport.ts). Best-effort; returns whether the server accepted it. Nothing is sent from a local-only study.
+ */
+export async function postUnavailableSensing(body: UnavailableReport): Promise<boolean> {
+  if (localOnly) return false;
+  try {
+    const resp = await fetch(`${getApiRoot()}api/phone_sensing_state.php`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, ...deviceField() }),
+    });
+    if (!resp.ok) return false;
+    const json = (await resp.json()) as { success?: boolean; dataset?: { status?: string } };
+    return json.success === true && !json.dataset?.status;
+  } catch {
+    return false;
   }
 }
 

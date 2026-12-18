@@ -25,12 +25,23 @@ final class StudyValidator {
 	private const DAY_MS = 86400000;
 
 	private const BOUNDARIES = ['fixed', 'wake', 'bed', 'split', 'usualWake'];
+	private const SENSING_WINDOWS = ['', 'continuous', 'availability', 'response'];
 	private const ENUMS = [
 		StudySchema::STUDY => [
 			'pidMode' => ['open', 'list'],
 			'pidDevices' => ['multi', 'single'],
 			'phoneSensingUsage' => ['', 'daily', 'events', 'both'],
 			'phoneSensingUploadNetwork' => ['any', 'wifi_preferred', 'wifi_only'],
+			'phoneSensingWindowLight' => self::SENSING_WINDOWS,
+			'phoneSensingWindowActivity' => self::SENSING_WINDOWS,
+			'phoneSensingWindowAccelerometer' => self::SENSING_WINDOWS,
+			'phoneSensingWindowUsage' => self::SENSING_WINDOWS,
+			'phoneSensingWindowBattery' => self::SENSING_WINDOWS,
+			'phoneSensingWindowScreen' => self::SENSING_WINDOWS,
+			'phoneSensingWindowSteps' => self::SENSING_WINDOWS,
+			'phoneSensingWindowLocation' => self::SENSING_WINDOWS,
+			'phoneSensingWindowWifi' => self::SENSING_WINDOWS,
+			'phoneSensingWindowCalls' => self::SENSING_WINDOWS,
 		],
 		StudySchema::QUESTIONNAIRE => ['changeResponseMode' => ['previous', 'any', 'none']],
 		StudySchema::INPUT => ['responseType' => StudySchema::RESPONSE_TYPES],
@@ -46,7 +57,7 @@ final class StudyValidator {
 	];
 	/** field => [min, max], either may be null */
 	private const RANGES = [
-		StudySchema::STUDY => ['messagePacingWpm' => [0, null], 'randomGroups' => [1, null]],
+		StudySchema::STUDY => ['messagePacingWpm' => [0, null], 'randomGroups' => [1, null], 'phoneSensingLocationMinutes' => [1, 60], 'phoneSensingWifiMinutes' => [5, 120], 'phoneSensingLightMinutes' => [1, 60]],
 		StudySchema::INPUT => ['likertSteps' => [2, null], 'quality' => [0, 100], 'timeoutSec' => [0, null], 'maxLength' => [0, null], 'minLength' => [0, null]],
 		StudySchema::SCHEDULE => [
 			'dayStart' => [0, self::DAY_MS - 1], 'segments' => [0, null], 'responseMinutes' => [0, null], 'cooldownMinutes' => [0, null],

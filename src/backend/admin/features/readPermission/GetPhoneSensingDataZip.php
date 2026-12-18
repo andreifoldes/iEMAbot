@@ -12,7 +12,8 @@ use ZipArchive;
 
 /**
  * Streams a zip of the study's phone sensing data, generated from the SQLite store (where it is kept,
- * see PhoneSensingStore): one folder per stream with one CSV per participant. Requires read permission,
+ * see PhoneSensingStore): one folder per stream with one CSV per participant, plus consent.csv, windows.csv and
+ * device_state.csv for all participants. Requires read permission,
  * like the response-data downloads. Every row starts with the participant's userId, so the URL-encoded
  * file names do not need decoding.
  */
@@ -20,7 +21,8 @@ class GetPhoneSensingDataZip extends HasReadPermission {
 
 	function execAndOutput() {
 		$pairs = PhoneSensingStore::participantStreams($this->studyId);
-		if(empty($pairs))
+		$ledgers = PhoneSensingStore::ledgersWithRows($this->studyId);
+		if(empty($pairs) && empty($ledgers))
 			throw new PageFlowException('No phone sensing data for this study');
 
 		$tmp = tempnam(sys_get_temp_dir(), 'esmira_phone_sensing');
@@ -41,6 +43,17 @@ class GetPhoneSensingDataZip extends HasReadPermission {
 				PhoneSensingStore::exportCsv($this->studyId, $userId, $stream, $handle);
 				fclose($handle);
 				$zip->addFile($csv, $stream . '/' . Paths::makeUrlFriendly($userId) . '.csv');
+			}
+			// What the participants agreed to, how their sensors did and the recording windows: one file each, all participants.
+			foreach($ledgers as $name) {
+				$csv = tempnam(sys_get_temp_dir(), 'esmira_sensing_csv');
+				if($csv === false)
+					throw new CriticalException('Could not create temporary file');
+				$csvFiles[] = $csv;
+				$handle = fopen($csv, 'w');
+				PhoneSensingStore::exportLedger($this->studyId, $name, $handle);
+				fclose($handle);
+				$zip->addFile($csv, $name . '.csv');
 			}
 			$zip->close();
 

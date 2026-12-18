@@ -65,6 +65,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'deployment/self-hosting',
         'deployment/docker-and-cron',
+        'deployment/mysql-backend',
         'deployment/demo-and-verification',
         'deployment/ci-and-release',
         'deployment/android-signing',

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug build of the Google Play variant only: the debug build's plain-http test server setting (src/debug) plus the same permission
+     removals as src/play. Keep the two removals in step with src/play/AndroidManifest.xml (a test checks it). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.READ_CALL_LOG" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" tools:node="remove" />
+    <application android:usesCleartextTraffic="true" />
+</manifest>

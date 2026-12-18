@@ -79,14 +79,14 @@ class DatabaseFirstWriterTest extends SqliteIntegrityTestCase {
 	}
 
 	public function test_rows_the_database_refuses_are_kept_in_the_spool_and_the_participant_still_gets_saved() {
-		CollectedDataDb::connection()->exec("CREATE TRIGGER outage BEFORE INSERT ON responses BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END");
+		\testConfigs\TestDb::failWrites(CollectedDataDb::connection(), 'outage', 'INSERT', 'responses');
 
 		$upload = $this->sendQuestionnaire(['mood' => 'kept safe'], 1);
 
 		$this->assertSame([1 => true], $this->states($upload));
 		$this->assertSame([], $this->rows('questionnaire'));
 		$this->assertSame(2, Spool::pendingCount(self::STUDY), 'the answer and its event');
-		CollectedDataDb::connection()->exec('DROP TRIGGER outage');
+		\testConfigs\TestDb::restoreWrites(CollectedDataDb::connection(), 'outage');
 		$this->assertSame(['imported' => 2, 'remaining' => 0], Spool::import(CollectedDataDb::connection()));
 		$stored = $this->rows('questionnaire');
 		$this->assertCount(1, $stored);
@@ -96,7 +96,7 @@ class DatabaseFirstWriterTest extends SqliteIntegrityTestCase {
 	public function test_when_even_the_spool_fails_the_upload_is_refused_and_the_resend_is_the_same_upload() {
 		$control = $this->sendQuestionnaire(['mood' => 'control'], 1, 'control-user');
 		$controlEntry = (int) $this->rows('questionnaire')[0]['entry_id'] % 1000000;
-		CollectedDataDb::connection()->exec("CREATE TRIGGER outage BEFORE INSERT ON responses BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END");
+		\testConfigs\TestDb::failWrites(CollectedDataDb::connection(), 'outage', 'INSERT', 'responses');
 		file_put_contents(Spool::folder() === '' ? '' : rtrim(Spool::folder(), '/'), 'a file where the spool folder should be');
 
 		try {
@@ -108,7 +108,7 @@ class DatabaseFirstWriterTest extends SqliteIntegrityTestCase {
 		}
 		$this->assertCount(1, $this->rows('questionnaire'), 'only the control answer is stored');
 
-		CollectedDataDb::connection()->exec('DROP TRIGGER outage');
+		\testConfigs\TestDb::restoreWrites(CollectedDataDb::connection(), 'outage');
 		unlink(rtrim(Spool::folder(), '/'));
 		$this->sendQuestionnaire(['mood' => 'second try'], 1);
 

@@ -17,7 +17,7 @@ use PDO;
  */
 class WearableExport {
 	private static function pdo(): ?PDO {
-		return is_file(CollectedDataDb::path()) ? CollectedDataDb::connection() : null;
+		return CollectedDataDb::exists() ? CollectedDataDb::connection() : null;
 	}
 
 	public static function hasData(int $studyId): bool {

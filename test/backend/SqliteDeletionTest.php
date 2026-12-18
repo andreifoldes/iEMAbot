@@ -21,7 +21,7 @@ class SqliteDeletionTest extends BaseDataFolderTestSetup {
 
 	private function rowCount(int $studyId, string $kind, ?int $questionnaireId): int {
 		$stmt = CollectedDataDb::connection()->prepare(
-			'SELECT COUNT(*) FROM responses WHERE study_id = ? AND kind = ? AND questionnaire_id IS ?'
+			'SELECT COUNT(*) FROM responses WHERE study_id = ? AND kind = ? AND questionnaire_id ' . CollectedDataDb::dialect()->nullSafeEquals() . ' ?'
 		);
 		$stmt->execute([$studyId, $kind, $questionnaireId]);
 		return (int) $stmt->fetchColumn();

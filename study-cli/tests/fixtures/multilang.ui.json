@@ -5,6 +5,7 @@
     "serverVersion": 12,
     "wearablesProviders": [],
     "wearablesDataTypes": [],
+    "phoneSensingOptional": [],
     "accessKeys": [],
     "langCodes": [
       "en",
@@ -78,6 +79,7 @@
     "serverVersion": 12,
     "wearablesProviders": [],
     "wearablesDataTypes": [],
+    "phoneSensingOptional": [],
     "accessKeys": [],
     "langCodes": [
       "en",

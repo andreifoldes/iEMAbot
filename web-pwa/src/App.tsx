@@ -26,12 +26,13 @@ import {
   submitCognitiveTrials, serverRootUrl, sendParticipantMessage, loadUploadProtocol,
   flushSubmitQueue, pendingSubmitCount, unsentAnswersNotSaved, loadErrorLog, clearErrorLog, installErrorLogger,
   subscribeToPush, unsubscribeFromPush, submitQuit, fetchNextNotification, fetchScheduleInputs, logEvent, reportClientInfo, sendWelcomePush, reportPushEvent,
-  setNotificationPreference,
+  setNotificationPreference, postUnavailableSensing,
   submitJoined, setLocalOnly,
   startWearableConnect, fetchWearableStatus, disconnectWearable,
   claimPidLock, releasePidLock, checkPid,
 } from './lib/esmiraApi';
 import { clearWrongDevice, isWrongDevice, onWrongDevice, scopeKey, singleDevice } from './lib/deviceBinding';
+import { browserStorage, reportUnavailableSensing } from './lib/sensingReport';
 import type { UploadProtocolEntry } from './lib/esmiraApi';
 import { closeExpiredNotifications, ensurePushSubscription, isPushSupported, showLocalNotification } from './lib/push';
 import { summarize, ensureEnrollment, loadCompletions, recordCompletion } from './lib/availability';
@@ -46,7 +47,10 @@ import { configureServerNudges, cancelServerNudges } from './lib/serverNudges';
 import {
   configurePhoneSensing, cancelPhoneSensing, recordPromptEvent, sensingSettings, missingPermissions, chooseUploadNetwork,
   phoneSensingStatus, requestActivityPermission, openUsageAccessSettings, type PhoneSensingStatus,
+  sensingUnits, setSensingConsent, requestSensingPermission, type PermissionKind, type UnitStatus,
 } from './lib/phoneSensing';
+import type { SensingUnit } from './lib/sensingCapabilities';
+import { showsWebSensingNote, withConsent } from './lib/sensingUnitsView';
 import { withTimeout } from './lib/withdrawal';
 import { syncStudyTasks, resolveTaskUrl } from './lib/taskCache';
 import { TASK_IFRAME_SANDBOX } from './lib/taskRoute';
@@ -524,6 +528,15 @@ export default function App() {
       void reportClientInfo(study.id, userId);
     }
   }, [study, userId]);
+  // Web app: a study that collects phone sensing cannot get it here. Say so once a day, so this participant shows up on the
+  // server as "unavailable" rather than as a gap in the data. Never in the way: nothing waits for it (lib/sensingReport.ts).
+  useEffect(() => {
+    if (isNativeApp() || !study || !userId) return;
+    void reportUnavailableSensing({
+      study, userId, serverVersion, accessKey: accessKey || localStorage.getItem(LAST_KEY_STORE) || '',
+      post: postUnavailableSensing, storage: browserStorage(),
+    });
+  }, [study, userId, serverVersion]); // eslint-disable-line react-hooks/exhaustive-deps
   // The study's schedule: refresh the server's inputs (the participant's usual sleep times, wearable events) every
   // 5 minutes, on return to the app and after each uploaded questionnaire (the answers can be the usual sleep
   // times). The windows are computed on the device from the cached copy (lib/schedule.ts), so they keep working
@@ -605,6 +618,7 @@ export default function App() {
     void configurePhoneSensing({
       server: getApiRoot(), study, userId, accessKey: accessKey || localStorage.getItem(LAST_KEY_STORE) || '',
       promptTimes: plan.map((r) => r.at),
+      promptWindows: plan.map((r) => ({ start: r.at, end: r.deadline })),
     }).then((st) => { if (st) setSensingStatus(st); });
     // Switched off by the research team (per study) or by the participant: take down what is planned.
     if (!notificationsActive(study, userId, true)) { void clearReminders(); return; }
@@ -1070,7 +1084,35 @@ export default function App() {
     setSettingsView('sensing');
     setA11yOpen(true);
     void phoneSensingStatus().then((st) => { if (st) setSensingStatus(st); });
+    refreshSensingUnits();
   };
+  // Every sensor the study collects, as the phone sees it (the Phone sensing page's rows).
+  const [sensingUnitList, setSensingUnitList] = useState<UnitStatus[] | null>(null);
+  const refreshSensingUnits = () => { void sensingUnits().then((u) => { if (u) setSensingUnitList(u); }); };
+  // The participant switched an optional sensor: shown at once, then replaced by what the phone reports.
+  const changeSensingConsent = async (unit: SensingUnit, on: boolean) => {
+    setSensingUnitList((prev) => (prev ? withConsent(prev, unit, on) : prev));
+    const u = await setSensingConsent(unit, on);
+    if (u) setSensingUnitList(u); else refreshSensingUnits();
+  };
+  // The first permission a sensor still needs. Usage access is a settings screen (the list is re-read when the app is back).
+  const askSensingPermission = async (kind: PermissionKind) => {
+    if (kind === 'usage_access') { await openUsageAccessSettings(); return; }
+    const u = await requestSensingPermission(kind);
+    if (u) setSensingUnitList(u); else refreshSensingUnits();
+  };
+  // Back from Android's settings (Usage access, a permission changed there): read the sensors again.
+  const sensingPageOpen = a11yOpen && settingsView === 'sensing';
+  useEffect(() => {
+    if (!sensingPageOpen) return;
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      void phoneSensingStatus().then((st) => { if (st) setSensingStatus(st); });
+      void sensingUnits().then((u) => { if (u) setSensingUnitList(u); });
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [sensingPageOpen]);
   // "Wait for Wi-Fi" in the Phone sensing panel: shown at once, confirmed by the phone's status.
   const changeWaitForWifi = async (on: boolean) => {
     if (!sensing || !study) return;
@@ -3072,6 +3114,11 @@ export default function App() {
                       <AboutLinkButton icon={Bug} label={t('pwa_send_error_report')} onClick={() => { setErrorStatus('idle'); setErrorText(''); setSettingsView('errorReport'); }} />
                       <AboutLinkButton icon={BellRing} label={t('pwa_notifications')} onClick={() => { refreshNotifPerm(); setSettingsView('notifications'); }} />
                       {sensing && <AboutLinkButton icon={Activity} label={t('pwa_phone_sensing')} onClick={() => openSensing(true)} />}
+                      {showsWebSensingNote(study, isNativeApp()) && (
+                        <p className="flex items-start gap-2 px-2 py-2 text-xs text-on-surface-variant">
+                          <Info size={14} className="shrink-0 mt-0.5" aria-hidden="true" />{t('pwa_sensing_web_note')}
+                        </p>
+                      )}
                       <button onClick={updateStudies} disabled={updateStatus === 'updating'}
                         className="w-full flex items-center gap-3 px-2 py-3 rounded-xl hover:bg-surface-container-high dark:hover:bg-surface-container-highest transition-colors text-left disabled:opacity-70">
                         <span className="p-2 rounded-full bg-surface-container-high dark:bg-surface-container-highest text-on-surface-variant shrink-0"><Download size={18} aria-hidden="true" /></span>
@@ -3103,6 +3150,9 @@ export default function App() {
                 <PhoneSensingPanel
                   settings={sensing}
                   status={sensingStatus}
+                  units={sensingUnitList}
+                  onConsent={(unit, on) => { void changeSensingConsent(unit, on); }}
+                  onPermission={(kind) => { void askSensingPermission(kind); }}
                   onAllowActivity={() => { void allowActivity(); }}
                   onOpenUsageAccess={() => { void openUsageAccessSettings(); }}
                   onWaitForWifi={(on) => { void changeWaitForWifi(on); }}

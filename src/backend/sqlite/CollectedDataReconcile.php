@@ -7,7 +7,7 @@ use backend\fileSystem\PathsFS;
 use PDO;
 
 /**
- * Read-only comparison of the collected-data files with the SQLite store.
+ * Read-only comparison of the collected-data files with the database (SQLite, or MySQL through a temporary SQLite copy).
  *
  * "Missing" = in the files but not in the database. It is found by running the (idempotent)
  * backfill against a throw-away copy of the database and counting what it would insert, so it
@@ -31,11 +31,22 @@ class CollectedDataReconcile {
 			throw new \RuntimeException('Could not create a temporary file');
 		@unlink($copyPath); // VACUUM INTO refuses to overwrite an existing file
 		try {
-			$this->live->exec('VACUUM INTO ' . $this->live->quote($copyPath));
-			$copy = new PDO('sqlite:' . $copyPath, null, null, [
-				PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-				PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-			]);
+			if(CollectedDataDb::dialect()->name() === 'sqlite') {
+				$this->live->exec('VACUUM INTO ' . $this->live->quote($copyPath));
+				$copy = new PDO('sqlite:' . $copyPath, null, null, [
+					PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+					PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+				]);
+			}
+			else {
+				// MySQL: the backfill needs a database it may write to, so it runs against a SQLite copy of the live tables.
+				$copy = new PDO('sqlite:' . $copyPath, null, null, [
+					PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+					PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+				]);
+				SqliteSchema::apply($copy, CollectedDataDb::SCHEMA_VERSION);
+				DatabaseCopier::copy($this->live, CollectedDataDb::dialect(), $copy, new SqliteDialect());
+			}
 			// A step that could not run (e.g. the copy refuses inserts) says nothing about the data: it must not count as "nothing missing".
 			$failures = [];
 			$backfill = new CollectedDataBackfill($copy, function(string $line) use (&$failures): void {

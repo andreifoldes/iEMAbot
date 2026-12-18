@@ -101,7 +101,7 @@ abstract class SqliteIntegrityTestCase extends BaseDataFolderTestSetup {
 	protected function dbRows(string $identifier): array {
 		$events = $identifier === PathsFS::FILENAME_EVENTS;
 		$stmt = CollectedDataDb::connection()->prepare(
-			'SELECT data FROM responses WHERE study_id = ? AND kind = ? AND questionnaire_id IS ? ORDER BY id'
+			'SELECT data FROM responses WHERE study_id = ? AND kind = ? AND questionnaire_id ' . \backend\sqlite\CollectedDataDb::dialect()->nullSafeEquals() . ' ? ORDER BY id'
 		);
 		$stmt->execute([
 			self::STUDY,

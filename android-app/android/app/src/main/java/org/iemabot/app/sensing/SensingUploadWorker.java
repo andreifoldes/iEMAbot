@@ -52,13 +52,20 @@ public class SensingUploadWorker extends Worker {
         SensingConfig cfg = SensingConfig.load(ctx);
         if (cfg == null) return Result.success();
 
-        try {
-            UsageCollector.collect(ctx, cfg);
-        } catch (Exception ignored) {
-            // usage stats are best effort; the cursors only move after a successful read
-        }
-        ActivityTracker.sync(ctx, cfg);
+        // Windows, providers and the accelerometer alarm first; then what is read after the fact; then what the server must know
+        // before it sees any data (the participant's choices), and only then the data.
+        SensingRuntime.reconcile(ctx, "round");
         AccelerometerService.schedule(ctx, cfg, false);
+        SensingRuntime.collectRetrospective(ctx, cfg);
+        if (leftMeanwhile(ctx, cfg)) return Result.success();
+
+        String stateStatus = StateSync.run(ctx, cfg);
+        if (leftMeanwhile(ctx, cfg)) return Result.success();
+        if ("withdrawn".equals(stateStatus)) {
+            PhoneSensing.stopAll(ctx);
+            return Result.success();
+        }
+        if ("other_device".equals(stateStatus)) return Result.success();
 
         SensingStore.sealAll(ctx);
         List<File> ready = SensingStore.ready(ctx);
@@ -70,6 +77,11 @@ public class SensingUploadWorker extends Worker {
             return Result.success();
         }
         for (File batch : ready) {
+            // Data of a sensor the participant decides on waits until the server has their choice: without it the server would
+            // treat the data as not agreed to, and the phone would delete it.
+            // Checked for every batch: a choice made while the round runs is not known to the server yet either.
+            if (leftMeanwhile(ctx, cfg)) return Result.success();
+            if (ConsentStore.hasPending(ctx) && usesOptionalSensor(cfg, SensingStore.parse(batch)[0])) continue;
             String status;
             try {
                 status = upload(cfg, batch);
@@ -92,6 +104,21 @@ public class SensingUploadWorker extends Worker {
             batch.delete(); // ok, duplicate, disabled, rejected
         }
         return Result.success();
+    }
+
+    /**
+     * The participant left, or the study or participant changed, while this round was running (stopAll cancels the work but cannot
+     * interrupt a round that is in the middle of something): stop at once, so that nothing is recreated or sent after the wipe.
+     */
+    private boolean leftMeanwhile(Context ctx, SensingConfig started) {
+        if (isStopped()) return true;
+        SensingConfig now = SensingConfig.load(ctx);
+        return now == null || !now.userId.equals(started.userId) || now.studyId != started.studyId;
+    }
+
+    private static boolean usesOptionalSensor(SensingConfig cfg, String stream) {
+        for (String unit : Units.unitsOfStream(stream)) if (cfg.collects(unit) && Units.CONSENT_OPTIONAL.equals(cfg.consent(unit))) return true;
+        return false;
     }
 
     /** Mobile data, or a Wi-Fi Android counts as metered. Unknown counts as metered (the safe side). */
@@ -118,41 +145,18 @@ public class SensingUploadWorker extends Worker {
         }
         if (rows.length() == 0) return "ok"; // nothing usable in it
 
-        String body = "{\"studyId\":" + cfg.studyId
-                + ",\"userId\":" + JSONObject.quote(cfg.userId)
-                + ",\"accessKey\":" + JSONObject.quote(cfg.accessKey == null ? "" : cfg.accessKey)
-                + (cfg.deviceToken == null || cfg.deviceToken.isEmpty() ? "" : ",\"deviceToken\":" + JSONObject.quote(cfg.deviceToken))
-                + ",\"serverVersion\":" + PROTOCOL_VERSION
+        String[] units = Units.unitsOfStream(parts[0]);
+        String windowMode = !parts[3].isEmpty() ? parts[3] : (units.length > 0 ? cfg.window(units[0]) : "");
+        String body = SensingHttp.bodyStart(cfg, StateSync.appVersion(getApplicationContext()))
                 + ",\"stream\":" + JSONObject.quote(parts[0])
                 + ",\"batchId\":" + JSONObject.quote(parts[1])
+                + ",\"source\":" + JSONObject.quote(parts[2])
+                + ",\"specVersion\":" + SensingHttp.SPEC_VERSION
+                + ",\"windowMode\":" + JSONObject.quote(windowMode)
                 + ",\"rows\":[" + rows + "]}";
-        ByteArrayOutputStream gz = new ByteArrayOutputStream();
-        try (GZIPOutputStream out = new GZIPOutputStream(gz)) {
-            out.write(body.getBytes(StandardCharsets.UTF_8));
-        }
-
-        HttpURLConnection c = (HttpURLConnection) new URL(cfg.server + "api/phone_sensing.php").openConnection();
-        try {
-            c.setConnectTimeout(15000);
-            c.setReadTimeout(30000);
-            c.setRequestMethod("POST");
-            c.setRequestProperty("Content-Type", "application/json");
-            c.setRequestProperty("Content-Encoding", "gzip");
-            c.setDoOutput(true);
-            c.setFixedLengthStreamingMode(gz.size());
-            try (OutputStream os = c.getOutputStream()) {
-                gz.writeTo(os);
-            }
-            if (c.getResponseCode() != 200) return null;
-            JSONObject res;
-            try (InputStream is = c.getInputStream(); Scanner s = new Scanner(is, "UTF-8").useDelimiter("\\A")) {
-                res = new JSONObject(s.hasNext() ? s.next() : "{}");
-            }
-            if (!res.optBoolean("success", false)) return null;
-            JSONObject data = res.optJSONObject("dataset");
-            return data == null ? null : data.optString("status", null);
-        } finally {
-            c.disconnect();
-        }
+        JSONObject res = SensingHttp.post(cfg, "phone_sensing.php", body);
+        if (res == null) return null;
+        JSONObject data = res.optJSONObject("dataset");
+        return data == null ? null : data.optString("status", null);
     }
 }

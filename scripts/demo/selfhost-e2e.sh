@@ -39,7 +39,14 @@ printf 'FROM %s\nRUN printf %s > /var/www/html/VERSION\n' "$IMAGE_REF" "$NEW_VER
 check() { # check "name" command...
   local name="$1"; shift
   local out; out="$WORK/check-output"
-  if "$@" > "$out" 2>&1; then echo "PASS  $name"; else echo "FAIL  $name"; tail -n 15 "$out" | sed 's/^/      /'; FAIL=1; fi
+  if "$@" > "$out" 2>&1; then echo "PASS  $name"; else
+    echo "FAIL  $name"
+    # A long check's own failures can be further up than its last lines.
+    if [ "$(wc -l < "$out")" -gt 15 ] && grep -qE '^ *FAIL' "$out"; then
+      { echo "-- its failures:"; grep -E -A3 '^ *FAIL' "$out" | head -n 40; echo "-- its last lines:"; } | sed 's/^/      /'
+    fi
+    tail -n 15 "$out" | sed 's/^/      /'; FAIL=1
+  fi
 }
 http_code() { curl -ksS --max-time 20 -o /dev/null -w '%{http_code}' "$1"; }
 code_is() { [ "$(http_code "$1")" = "$2" ]; }
@@ -101,6 +108,12 @@ piped_install() { # From an unrelated folder, so that nothing can be found next 
       --yes --no-backup-schedule --dir "$DIR" --domain localhost --email ops@example.org --admin "$ADMIN" )
 }
 check "the installer finishes" piped_install
+if [ "$FAIL" != 0 ]; then # Without this, an app container that never turns healthy leaves no clue as to why.
+  echo "      -- the app container's health checks:"
+  docker inspect --format '{{json .State.Health}}' "$(docker compose --project-directory "$DIR" ps -aq app)" 2>&1 | cut -c1-3000 | sed 's/^/      /'
+  echo "      -- its last log lines:"
+  docker compose --project-directory "$DIR" logs --no-color --tail 60 app 2>&1 | sed 's/^/      /'
+fi
 check "it installed the whole kit" sh -c "cd '$KIT' && find . -type f | while read -r f; do cmp -s \"\$f\" '$DIR'/\"\$f\" || exit 1; done"
 check "its scripts can be run" test -x "$DIR/doctor.sh"
 kill "$KIT_SERVER" 2>/dev/null; KIT_SERVER=""

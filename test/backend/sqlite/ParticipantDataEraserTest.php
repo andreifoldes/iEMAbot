@@ -248,6 +248,7 @@ class ParticipantDataEraserTest extends SqliteIntegrityTestCase {
 	// --- tests ----------------------------------------------------------------------------------------------
 
 	public function test_the_targets_data_is_gone_everywhere_and_nothing_else_changes_by_a_byte() {
+		\testConfigs\TestDb::skipUnlessSqlite($this);
 		$this->populateEverything();
 		$files = $this->files();
 		$db = $this->database();
@@ -266,6 +267,7 @@ class ParticipantDataEraserTest extends SqliteIntegrityTestCase {
 	}
 
 	public function test_the_database_file_itself_keeps_no_copy_of_the_deleted_rows() {
+		\testConfigs\TestDb::skipUnlessSqlite($this);
 		$this->populate(self::STUDY, self::TARGET, true, 1);
 		$this->populate(self::STUDY, self::SIBLING, true, 2);
 		$this->assertGreaterThan(substr_count((string) file_get_contents(CollectedDataDb::path()) . $this->walFile(), self::SIBLING), substr_count((string) file_get_contents(CollectedDataDb::path()) . $this->walFile(), self::TARGET));
@@ -310,7 +312,7 @@ class ParticipantDataEraserTest extends SqliteIntegrityTestCase {
 
 	public function test_erasing_twice_is_harmless_and_a_failing_step_does_not_stop_the_others() {
 		$this->populate(self::STUDY, self::TARGET, true, 1);
-		CollectedDataDb::connection()->exec("CREATE TRIGGER outage BEFORE DELETE ON responses BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END");
+		\testConfigs\TestDb::failWrites(CollectedDataDb::connection(), 'outage', 'DELETE', 'responses');
 
 		$first = ParticipantDataEraser::erase(self::STUDY, self::TARGET, false);
 
@@ -318,7 +320,7 @@ class ParticipantDataEraserTest extends SqliteIntegrityTestCase {
 		$this->assertSame([], array_filter($this->files(), fn($c, $rel) => $this->nameIsTargets($rel) || $this->mentionsTarget($c), ARRAY_FILTER_USE_BOTH), 'all files went although the database step failed');
 		$this->assertGreaterThan(0, (int) CollectedDataDb::connection()->query("SELECT COUNT(*) FROM responses WHERE user_id = '" . self::TARGET . "'")->fetchColumn());
 
-		CollectedDataDb::connection()->exec('DROP TRIGGER outage');
+		\testConfigs\TestDb::restoreWrites(CollectedDataDb::connection(), 'outage');
 		$second = ParticipantDataEraser::erase(self::STUDY, self::TARGET, false);
 		$third = ParticipantDataEraser::erase(self::STUDY, self::TARGET, false);
 

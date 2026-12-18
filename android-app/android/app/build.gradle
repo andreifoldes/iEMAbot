@@ -10,6 +10,8 @@ android {
         // Local test builds (android-app/scripts/ship-test.local.sh) bump these; defaults otherwise.
         versionCode = Integer.parseInt(System.getenv("ESMIRA_VERSION_CODE") ?: "1")
         versionName = System.getenv("ESMIRA_VERSION_NAME") ?: "1.0"
+        // True only in the Google Play build types below (see sensing/Distribution.java).
+        buildConfigField "boolean", "PLAY_BUILD", "false"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -30,7 +32,32 @@ android {
             }
         }
     }
+    buildFeatures {
+        buildConfig = true
+    }
+    // The Google Play build: the same app without the call-log and background-location permissions (src/play/AndroidManifest.xml
+    // removes them; sensing/Distribution.java makes the sensors that need them report themselves as unavailable).
+    //   ./gradlew assembleDebugPlay      to try it on a phone
+    //   ./gradlew bundleReleasePlay      the app bundle for Google Play (signed from the same environment as `release`)
+    // `release` and `debug`, and everything that builds them (CI, scripts/build.sh), are not affected.
+    // debugPlay has its own overlay (src/debugPlay: the debug build's cleartext setting plus the same removals); releasePlay uses the plain one.
+    sourceSets {
+        releasePlay.manifest.srcFile 'src/play/AndroidManifest.xml'
+    }
     buildTypes {
+        debugPlay {
+            initWith debug
+            matchingFallbacks = ['debug']
+            buildConfigField "boolean", "PLAY_BUILD", "true"
+        }
+        releasePlay {
+            initWith release
+            matchingFallbacks = ['release']
+            buildConfigField "boolean", "PLAY_BUILD", "true"
+            if (keystorePath) {
+                signingConfig signingConfigs.release
+            }
+        }
         release {
             if (keystorePath) {
                 signingConfig signingConfigs.release

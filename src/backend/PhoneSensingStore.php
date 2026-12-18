@@ -21,6 +21,21 @@ use backend\sqlite\CollectedDataDb;
  *   usage_daily    foreground time and launches per app and local day (phoneSensingUsage daily|both)
  *   screen_daily   screen-on time, screen-on count and unlocks per local day (phoneSensingUsage daily|both)
  *   usage_events   raw app / screen events (phoneSensingUsage events|both)
+ *   light          ambient light (lux, median over about a second) at the sensor's own interval while its window is open
+ *                  (phoneSensingLight with a continuous or availability window; in a response window the readings are the
+ *                  light_lux of `prompts`)
+ *   screen         screen on / off and lock / unlock events (phoneSensingScreen), from Android's usage events
+ *   steps          steps taken since the previous row (blank for the first one after a reboot) and the phone's raw step
+ *                  counter (phoneSensingSteps)
+ *   location       a position fix: latitude, longitude, accuracy (m), altitude (m), speed (m/s), bearing (degrees) and the
+ *                  provider (fused, gps, network, passive); rounded to about 100 m on the phone when the study says so
+ *                  (phoneSensingLocation, phoneSensingLocationCoarse)
+ *   wifi           one row per access point seen in a scan: a per-participant hash of its BSSID (never the name), signal in
+ *                  dBm, frequency in MHz, 1 when the phone is connected to it (phoneSensingWifi)
+ *   calls          one row per call: start, duration in seconds, direction (incoming, outgoing, missed, rejected, blocked,
+ *                  voicemail) and a per-participant hash of the number; no names, no content (phoneSensingCalls)
+ *   battery        charge level in percent (0-100) with the charging state, the power source (ac, usb, wireless, dock or
+ *                  empty) and Android's battery saver (0/1), as a proxy for phone use (phoneSensingBattery)
  * All times are epoch milliseconds, dates are the phone's local YYYY-MM-DD.
  */
 class PhoneSensingStore {
@@ -31,6 +46,13 @@ class PhoneSensingStore {
 		'usage_daily'   => ['date', 'package', 'foreground_ms', 'launches'],
 		'screen_daily'  => ['date', 'screen_on_ms', 'screen_on_count', 'unlocks', 'observed_ms'],
 		'usage_events'  => ['time', 'package', 'event'],
+		'battery'       => ['time', 'level', 'charging', 'plugged', 'power_save'],
+		'light'         => ['time', 'lux'],
+		'screen'        => ['time', 'event'],
+		'steps'         => ['time', 'steps', 'counter'],
+		'location'      => ['time', 'lat', 'lon', 'accuracy_m', 'altitude_m', 'speed_ms', 'bearing', 'provider'],
+		'wifi'          => ['time', 'ap', 'rssi', 'frequency', 'connected'],
+		'calls'         => ['time', 'duration_s', 'direction', 'contact'],
 	];
 	const USAGE_MODES = ['daily', 'events', 'both'];
 	const MAX_ROWS = 20000;
@@ -53,6 +75,20 @@ class PhoneSensingStore {
 				return $usage === 'daily' || $usage === 'both';
 			case 'usage_events':
 				return $usage === 'events' || $usage === 'both';
+			case 'battery':
+				return !empty($study['phoneSensingBattery']);
+			case 'light':
+				return !empty($study['phoneSensingLight']);
+			case 'screen':
+				return !empty($study['phoneSensingScreen']);
+			case 'steps':
+				return !empty($study['phoneSensingSteps']);
+			case 'location':
+				return !empty($study['phoneSensingLocation']);
+			case 'wifi':
+				return !empty($study['phoneSensingWifi']);
+			case 'calls':
+				return !empty($study['phoneSensingCalls']);
 			default:
 				return false;
 		}
@@ -83,6 +119,8 @@ class PhoneSensingStore {
 		foreach($rows as $row) {
 			if(!is_array($row) || count($row) !== $count)
 				throw new CriticalException('Malformed row');
+			if(!self::plausible($stream, $row))
+				throw new CriticalException('Malformed row');
 			// Chunked streams are encoded as numbers (AccelerometerCodec).
 			if(isset(self::CHUNKED[$stream]) && count(array_filter($row, 'is_numeric')) !== $count)
 				throw new CriticalException('Malformed row');
@@ -102,23 +140,54 @@ class PhoneSensingStore {
 		return $out;
 	}
 
+	/** Ranges of the numeric columns: stream => [column => [min, max]]. A reading outside them is broken, not unusual. */
+	const RANGES = [
+		'battery'  => ['level' => [0, 100]],
+		'light'    => ['lux' => [0, 1000000]],
+		'steps'    => ['counter' => [0, 1.0E9]],
+		'location' => ['lat' => [-90, 90], 'lon' => [-180, 180], 'accuracy_m' => [0, 1.0E7]],
+		'wifi'     => ['rssi' => [-150, 0], 'frequency' => [0, 100000]],
+		'calls'    => ['duration_s' => [0, 1.0E7]],
+	];
+	/** Columns that may stay empty although the stream has a range for them. */
+	const OPTIONAL_NUMBERS = ['steps' => ['steps'], 'location' => ['accuracy_m', 'altitude_m', 'speed_ms', 'bearing']];
+
+	/** Whether the numeric columns of a row hold numbers inside their range (a stream without ranges always passes). */
+	private static function plausible(string $stream, array $row): bool {
+		$columns = self::STREAMS[$stream];
+		foreach(self::RANGES[$stream] ?? [] as $column => [$min, $max]) {
+			$value = $row[array_search($column, $columns, true)];
+			if(($value === null || $value === '') && in_array($column, self::OPTIONAL_NUMBERS[$stream] ?? [], true))
+				continue;
+			if(!is_numeric($value) || $value < $min || $value > $max)
+				return false;
+		}
+		return true;
+	}
+
 	/**
 	 * Stores a batch in the SQLite store unless it was stored before (then returns null). The app names a
 	 * batch after its local file, so a batch it sends again after a lost response is recognised. The batch
 	 * id and its rows are written in one transaction. Unlike the copies of other data in that database this
 	 * is the only place the rows are kept, so a failure throws and the app sends the batch again later.
 	 * @param array[] $rows validated rows (see validateRows())
+	 * @param array $meta optional source, appVersion, specVersion, windowMode, deviceModel, osVersion of the batch (sensor_batches)
 	 * @throws \PDOException
 	 */
-	public static function storeBatch(int $studyId, string $userId, string $stream, string $batchId, array $rows): ?int {
+	public static function storeBatch(int $studyId, string $userId, string $stream, string $batchId, array $rows, array $meta = []): ?int {
 		$pdo = CollectedDataDb::connection();
 		$now = Main::getMilliseconds();
 		$pdo->beginTransaction(); // the first statement writes, so it waits for the write lock (busy_timeout)
 		try {
 			$claim = $pdo->prepare(
-				'INSERT OR IGNORE INTO sensor_batches (study_id, user_id, stream, batch_id, row_count, received_at) VALUES (?, ?, ?, ?, ?, ?)'
+				CollectedDataDb::sql($pdo, 'INSERT OR IGNORE INTO sensor_batches (study_id, user_id, stream, batch_id, row_count, received_at, source, app_version, spec_version, window_mode, device_model, os_version)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
 			);
-			$claim->execute([$studyId, $userId, $stream, $batchId, count($rows), $now]);
+			$claim->execute([
+				$studyId, $userId, $stream, $batchId, count($rows), $now,
+				(string) ($meta['source'] ?? ''), (string) ($meta['appVersion'] ?? ''), (int) ($meta['specVersion'] ?? 0), (string) ($meta['windowMode'] ?? ''),
+				(string) ($meta['deviceModel'] ?? ''), (string) ($meta['osVersion'] ?? ''),
+			]);
 			if($claim->rowCount() === 0) {
 				$pdo->rollBack();
 				return null;
@@ -139,8 +208,8 @@ class PhoneSensingStore {
 				return count($rows);
 			}
 			$insert = $pdo->prepare(
-				'INSERT OR IGNORE INTO sensor_data (study_id, user_id, stream, sample_time, local_date, label, data, received_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+				CollectedDataDb::sql($pdo, 'INSERT OR IGNORE INTO sensor_data (study_id, user_id, stream, sample_time, local_date, label, data, received_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
 			);
 			foreach($rows as $row) {
 				$r = self::sqliteRow($stream, $row);
@@ -184,6 +253,18 @@ class PhoneSensingStore {
 			case 'usage_events':
 				$label = $values['package'] . ' ' . $values['event'];
 				break;
+			case 'screen':
+				$label = $values['event'];
+				break;
+			case 'location':
+				$label = $values['provider'];
+				break;
+			case 'wifi':
+				$label = $values['ap'];
+				break;
+			case 'calls':
+				$label = $values['direction'] . ' ' . $values['contact'];
+				break;
 			default:
 				$label = '';
 		}
@@ -213,7 +294,7 @@ class PhoneSensingStore {
 		foreach(array_keys(self::STREAMS) as $stream) {
 			$result[$stream] = ['participants' => 0, 'lastUpload' => null];
 		}
-		if(!is_file(CollectedDataDb::path()))
+		if(!CollectedDataDb::exists())
 			return $result;
 		$stmt = CollectedDataDb::connection()->prepare(
 			'SELECT stream, COUNT(DISTINCT user_id) AS participants, MAX(received_at) AS last_upload
@@ -229,7 +310,7 @@ class PhoneSensingStore {
 
 	/** @return array<int, array{user_id: string, stream: string}> participant/stream pairs with data */
 	public static function participantStreams(int $studyId): array {
-		if(!is_file(CollectedDataDb::path()))
+		if(!CollectedDataDb::exists())
 			return [];
 		$stmt = CollectedDataDb::connection()->prepare(
 			'SELECT DISTINCT user_id, stream FROM sensor_batches WHERE study_id = ? AND row_count > 0 ORDER BY stream, user_id'
@@ -265,6 +346,45 @@ class PhoneSensingStore {
 		while($row = $stmt->fetch()) {
 			fwrite($handle, self::csvLine(array_merge([$userId], self::columnsOf($stream, (int) $row['sample_time'], (string) $row['local_date'], (string) $row['data'])), $delimiter) . "\n");
 		}
+	}
+
+	/**
+	 * The consent, window and sensor-state records, as files of the download: file name => [table, columns, order]. Every row starts
+	 * with `userId`; times are epoch milliseconds. Small tables, one CSV each for all participants.
+	 */
+	const LEDGERS = [
+		'consent'      => ['sensor_consent', ['unit', 'state', 'reason', 'changed_at', 'app_version'], 'user_id, unit, changed_at, id'],
+		'windows'      => ['sensor_windows', ['unit', 'mode', 'start_time', 'end_time', 'questionnaire_id', 'prompt_time', 'entry_id', 'status'], 'user_id, unit, start_time, id'],
+		'device_state' => ['sensor_device_state', ['unit', 'tier', 'permission', 'battery_opt', 'last_sample_at', 'updated_at', 'device_model', 'os_version'], 'user_id, unit'],
+	];
+
+	/** @return string[] the names of the ledgers (LEDGERS) that hold rows of this study */
+	public static function ledgersWithRows(int $studyId): array {
+		if(!CollectedDataDb::exists())
+			return [];
+		$pdo = CollectedDataDb::connection();
+		$names = [];
+		foreach(self::LEDGERS as $name => [$table]) {
+			$stmt = $pdo->prepare("SELECT 1 FROM $table WHERE study_id = ? LIMIT 1");
+			$stmt->execute([$studyId]);
+			if($stmt->fetchColumn() !== false)
+				$names[] = $name;
+		}
+		return $names;
+	}
+
+	/**
+	 * Writes one ledger (see LEDGERS) of the study as CSV (server's csv_delimiter, header first) to $handle.
+	 * @param resource $handle
+	 */
+	public static function exportLedger(int $studyId, string $name, $handle): void {
+		[$table, $columns, $order] = self::LEDGERS[$name];
+		$delimiter = Configs::get('csv_delimiter') ?: ';';
+		fwrite($handle, self::csvLine(array_merge(['userId'], $columns), $delimiter) . "\n");
+		$stmt = CollectedDataDb::connection()->prepare('SELECT user_id, ' . implode(', ', $columns) . " FROM $table WHERE study_id = ? ORDER BY $order");
+		$stmt->execute([$studyId]);
+		while($row = $stmt->fetch(\PDO::FETCH_NUM))
+			fwrite($handle, self::csvLine($row, $delimiter) . "\n");
 	}
 
 	/** Proper CSV: wrap each field in quotes and double any embedded quotes. */

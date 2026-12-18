@@ -290,8 +290,11 @@ class ParticipantDeviceLockTest extends SqliteIntegrityTestCase {
 		foreach(['save_message', 'file_uploads', 'push_subscribe', 'push_test', 'push_event', 'client_info', 'notification_prefs', 'reward',
 			'update', 'schedule', 'push_status', 'wearables_connect', 'wearables_status'] as $file)
 			$this->assertStringContainsString('ParticipantGate::refusal(', file_get_contents($root . $file . '.php'), "$file.php");
-		foreach(['native_pending', 'phone_sensing'] as $file)
-			$this->assertStringContainsString('ParticipantDeviceLock::refusal(', file_get_contents($root . $file . '.php'), "$file.php");
+		$this->assertStringContainsString('ParticipantDeviceLock::refusal(', file_get_contents($root . 'native_pending.php'), 'native_pending.php');
+		// The phone sensing endpoints share one guard (PhoneSensingRequest), which holds the lock.
+		foreach(['phone_sensing', 'phone_sensing_state'] as $file)
+			$this->assertStringContainsString('PhoneSensingRequest::authorize(', file_get_contents($root . $file . '.php'), "$file.php");
+		$this->assertStringContainsString('ParticipantDeviceLock::refusal(', file_get_contents(dirname($root) . '/backend/PhoneSensingRequest.php'), 'PhoneSensingRequest.php');
 		$this->assertStringContainsString('(int) $e->getCode()', file_get_contents($root . 'datasets.php'), 'datasets.php carries the error code through');
 		foreach(['check_pid', 'pid_lock'] as $file)
 			$this->assertStringContainsString('handleNativeAppRequest', file_get_contents($root . $file . '.php'), "$file.php answers the Android app's preflight");
@@ -301,8 +304,8 @@ class ParticipantDeviceLockTest extends SqliteIntegrityTestCase {
 		// A device left behind must learn that the participant has withdrawn (it stops sensing and clears itself), not only that
 		// another device holds the id.
 		$root = dirname(__DIR__, 3) . '/src/api/';
-		$sensing = file_get_contents($root . 'phone_sensing.php');
-		$this->assertLessThan(strpos($sensing, 'ParticipantDeviceLock::refusal('), strpos($sensing, 'fileWithdrawn('), 'phone_sensing.php');
+		$sensing = file_get_contents(dirname($root) . '/backend/PhoneSensingRequest.php');
+		$this->assertLessThan(strpos($sensing, 'ParticipantDeviceLock::refusal('), strpos($sensing, 'fileWithdrawn('), 'PhoneSensingRequest.php');
 		$pending = file_get_contents($root . 'native_pending.php');
 		$this->assertMatchesRegularExpression('/isWithdrawn\([^)]*\)\s*&&\s*ParticipantDeviceLock::refusal\(/', $pending, 'native_pending.php');
 	}

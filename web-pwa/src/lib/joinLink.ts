@@ -52,6 +52,39 @@ export function joinTarget(link: JoinLink): string {
   return enrollUrl('/', link.key, link.pid);
 }
 
+const LAUNCH_CLAIM_KEY = 'esmira.joinLink.claimedLaunchUrl';
+
+/**
+ * Record that this session has taken `raw` as its launch link; true only the first time.
+ *
+ * Capacitor's getLaunchUrl() keeps returning the intent that started the app for as long as the activity lives, and
+ * following a link reloads the page (window.location.assign). Without this claim every reload would follow the link
+ * again: an endless reload loop that flashes the screen between the light page and the dark theme.
+ * sessionStorage survives that reload but not a new app process, so opening the link again after a fresh start still
+ * works. A link tapped while the app runs arrives as a new appUrlOpen event and is not claimed.
+ *
+ * With no storage that can record the claim the link is not followed: a replay could not be told from a new link,
+ * and following it anyway is what loops.
+ */
+export function claimLaunchUrl(raw: string, store: Pick<Storage, 'getItem' | 'setItem'> | null): boolean {
+  if (!store) return false;
+  try {
+    if (store.getItem(LAUNCH_CLAIM_KEY) === raw) return false;
+    store.setItem(LAUNCH_CLAIM_KEY, raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sessionStore(): Storage | null {
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
 interface AppPlugin {
   getLaunchUrl(): Promise<{ url?: string } | undefined>;
   addListener(event: 'appUrlOpen', cb: (e: { url: string }) => void): unknown;
@@ -81,6 +114,7 @@ export function initJoinLinks(): void {
     }
     window.location.assign(joinTarget(link));
   };
-  void app.getLaunchUrl().then((r) => open(r?.url)).catch(() => {});
+  // Claimed before the confirmation, so a cancelled link is not asked about again on every reload either.
+  void app.getLaunchUrl().then((r) => { if (r?.url && claimLaunchUrl(r.url, sessionStore())) open(r.url); }).catch(() => {});
   app.addListener('appUrlOpen', (e) => open(e.url));
 }

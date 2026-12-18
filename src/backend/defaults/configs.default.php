@@ -27,6 +27,16 @@ return [
 	'sqlite_media_content_max_bytes' => 16000000, //files larger than this keep only metadata + checksum in the database (the file stays on disk)
 	'sqlite_store_media_content' => true, //also keep a copy of uploaded images/audio/keystroke logs as BLOBs. The files stay on disk either way; set to false to keep only metadata and a checksum in the database
 	
+	// Which database holds the collected data: 'sqlite' (default, the file above) or 'mysql' (Azure Database for MySQL 8.4, see docs "MySQL backend").
+	// The MySQL password is never a config value in git: set the ESMIRA_MYSQL_PASSWORD environment variable (or ESMIRA_MYSQL_PASSWORD_FILE).
+	'db_driver' => 'sqlite',
+	'mysql_host' => '',
+	'mysql_port' => 3306,
+	'mysql_database' => '',
+	'mysql_user' => '',
+	'mysql_ssl' => 'required', //required: encrypted, certificate and host name not checked (private endpoint reached by IP) | verify: also checks the certificate against mysql_ssl_ca | off
+	'mysql_ssl_ca' => '', //path to the CA certificate file, for mysql_ssl = verify
+
 	'serverName' => ['en' => ''], //_ is the default language. All alternative languages need to be added via language-code (langCodes needs to be updates as well)
 	'defaultLang' => 'en',
 	'langCodes' => ['en'], //will be used for privacyPolicy, legal and servername. The optional languages of the UI are hardcoded and will not be influenced by this value

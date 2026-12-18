@@ -258,6 +258,32 @@ export interface EsmiraStudy {
   phoneSensingAccelAfterMin?: number;
   phoneSensingAccelHz?: number;
   phoneSensingUsage?: string;
+  /** Battery level as a proxy for phone use; which sensors the participant decides on in the app's settings
+   *  (a list of 'light' | 'activity' | 'accelerometer' | 'usage' | 'battery'; the rest are required); and when each
+   *  records ('continuous' | 'availability' | 'response', empty = its default). See lib/sensingCapabilities.ts. */
+  phoneSensingBattery?: boolean;
+  phoneSensingOptional?: string[];
+  phoneSensingWindowLight?: string;
+  phoneSensingWindowActivity?: string;
+  phoneSensingWindowAccelerometer?: string;
+  phoneSensingWindowUsage?: string;
+  phoneSensingWindowBattery?: string;
+  /** Screen events, steps, location, Wi-Fi access points (hashed) and call metadata (hashed number); their windows; sampling
+   *  intervals in minutes; and rounding positions to about 100 m. See lib/sensingCapabilities.ts. */
+  phoneSensingScreen?: boolean;
+  phoneSensingSteps?: boolean;
+  phoneSensingLocation?: boolean;
+  phoneSensingWifi?: boolean;
+  phoneSensingCalls?: boolean;
+  phoneSensingWindowScreen?: string;
+  phoneSensingWindowSteps?: string;
+  phoneSensingWindowLocation?: string;
+  phoneSensingWindowWifi?: string;
+  phoneSensingWindowCalls?: string;
+  phoneSensingLocationMinutes?: number;
+  phoneSensingLocationCoarse?: boolean;
+  phoneSensingWifiMinutes?: number;
+  phoneSensingLightMinutes?: number;
   /** When sensed data is uploaded: 'any', 'wifi_preferred' (default; mobile data once it has waited
    *  phoneSensingWifiFallbackHours, default 24) or 'wifi_only'. phoneSensingParticipantNetwork (default
    *  true): the participant may switch between 'any' and 'wifi_preferred' in the app. */

@@ -11,6 +11,7 @@
       "withings"
     ],
     "wearablesDataTypes": [],
+    "phoneSensingOptional": [],
     "accessKeys": [
       "sleepmood",
       "sm2026"

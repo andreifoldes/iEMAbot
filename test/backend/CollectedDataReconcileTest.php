@@ -133,9 +133,10 @@ class CollectedDataReconcileTest extends BaseDataFolderTestSetup {
 	}
 
 	function test_a_check_that_could_not_run_is_never_reported_as_consistent() {
+		\testConfigs\TestDb::skipUnlessSqlite($this); // (relies on the VACUUM copy inheriting the trigger)
 		$this->writeCsv('5', [['userId', 'entryId', 'responseTime'], ['a', '1', '1000']]);
 		// the snapshot copy inherits this, so the backfill step on it fails; the row is still missing from the database
-		CollectedDataDb::connection()->exec("CREATE TRIGGER no_inserts BEFORE INSERT ON responses BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END");
+		\testConfigs\TestDb::failWrites(CollectedDataDb::connection(), 'no_inserts', 'INSERT', 'responses');
 
 		$report = $this->reconcile();
 

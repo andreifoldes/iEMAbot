@@ -49,6 +49,10 @@ public class AccelerometerService extends Service implements SensorEventListener
     private static final String CHANNEL_ID = "sensing";
     private static final int NOTIFICATION_ID = 7302;
     private static final int ALARM_REQUEST_CODE = 7303;
+    /** Burst mode (motion tier 3): a few seconds of samples, classified by ActivityProvider.onBurst, no file. */
+    static final String EXTRA_BURST_MS = "burstMs";
+    static final String EXTRA_BURST_HZ = "burstHz";
+    private static final int BURST_MAX_SAMPLES = 2000;
     private static final long CHECK_MS = 10_000;
     /** An alarm may fire a little late; a window that started this recently is still joined. */
     private static final long ALARM_SLACK_MS = 120_000;
@@ -67,6 +71,16 @@ public class AccelerometerService extends Service implements SensorEventListener
     private PowerManager.WakeLock wakeLock;
     private SensorManager sensorManager;
     private String key;
+    // Burst mode state (own thread, listener and wake lock, so it never touches the recording above).
+    private HandlerThread burstThread;
+    private Handler burstHandler;
+    private SensorEventListener burstListener;
+    private PowerManager.WakeLock burstLock;
+    private double[] burstMags;
+    private int burstCount;
+    private long burstStartedAt;
+    private long burstMinGapNs;
+    private long burstLastNs;
 
     static boolean isWriting(String key) {
         return key.equals(writingKey);
@@ -94,6 +108,22 @@ public class AccelerometerService extends Service implements SensorEventListener
         }
     }
 
+    /**
+     * Take a short accelerometer burst for the motion sensor (tier 3): `durationMs` at about `hz`, the magnitudes go to
+     * ActivityProvider.onBurst. Needs the same foreground-service start rights as {@link #request}; returns false when Android refuses.
+     */
+    static boolean requestBurst(Context ctx, long durationMs, int hz) {
+        Intent intent = new Intent(ctx, AccelerometerService.class)
+                .putExtra(EXTRA_BURST_MS, durationMs)
+                .putExtra(EXTRA_BURST_HZ, hz);
+        try {
+            ContextCompat.startForegroundService(ctx, intent);
+            return true;
+        } catch (Exception e) {
+            return false; // ForegroundServiceStartNotAllowedException / IllegalStateException
+        }
+    }
+
     static void stop(Context ctx) {
         ctx.stopService(new Intent(ctx, AccelerometerService.class));
     }
@@ -114,7 +144,8 @@ public class AccelerometerService extends Service implements SensorEventListener
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
         PendingIntent pi = alarmIntent(ctx);
-        if (cfg == null || !cfg.accelerometer) {
+        // Around the prompts is the `availability` window; for the other windows SensingRuntime starts it (AccelerometerProvider).
+        if (cfg == null || !cfg.accelerometer || !WindowMath.AVAILABILITY.equals(cfg.window(Units.ACCELEROMETER))) {
             am.cancel(pi);
             return;
         }
@@ -145,7 +176,7 @@ public class AccelerometerService extends Service implements SensorEventListener
         @Override
         public void onReceive(Context ctx, Intent intent) {
             SensingConfig cfg = SensingConfig.load(ctx);
-            if (cfg == null || !cfg.accelerometer) return;
+            if (cfg == null || !cfg.accelerometer || !WindowMath.AVAILABILITY.equals(cfg.window(Units.ACCELEROMETER))) return;
             long now = System.currentTimeMillis();
             long end = 0;
             for (long prompt : cfg.promptTimes) {
@@ -167,6 +198,7 @@ public class AccelerometerService extends Service implements SensorEventListener
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && intent.hasExtra(EXTRA_BURST_MS)) return onBurstCommand(intent);
         if (!startInForeground()) {
             stopSelf();
             return START_NOT_STICKY;
@@ -185,6 +217,87 @@ public class AccelerometerService extends Service implements SensorEventListener
         }
         holdWakeLock();
         return START_NOT_STICKY;
+    }
+
+    /** A motion burst: records for a few seconds on its own thread, hands the result over and stops the service unless a recording runs. */
+    private int onBurstCommand(Intent intent) {
+        if (!startInForeground()) {
+            if (key == null && burstThread == null) stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (burstThread != null) return START_NOT_STICKY; // one burst at a time
+        SensingConfig cfg = SensingConfig.load(this);
+        SensorManager sm = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+        Sensor sensor = sm == null ? null : sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        if (cfg == null || !cfg.activity || sensor == null) {
+            if (key == null) stopSelf();
+            return START_NOT_STICKY;
+        }
+        long durationMs = Math.max(1_000, Math.min(30_000, intent.getLongExtra(EXTRA_BURST_MS, 5_000)));
+        int hz = Math.max(5, Math.min(50, intent.getIntExtra(EXTRA_BURST_HZ, 20)));
+        int periodUs = 1_000_000 / hz;
+        burstMinGapNs = periodUs * 800L;
+        burstLastNs = 0;
+        burstCount = 0;
+        burstMags = new double[(int) Math.min(BURST_MAX_SAMPLES, durationMs * hz / 1000 * 2 + 16)];
+        burstStartedAt = System.currentTimeMillis();
+        burstListener = new SensorEventListener() {
+            @Override
+            public void onSensorChanged(SensorEvent event) {
+                if (event.timestamp - burstLastNs < burstMinGapNs || burstCount >= burstMags.length) return;
+                burstLastNs = event.timestamp;
+                burstMags[burstCount++] = AccelVariance.magnitude(event.values[0], event.values[1], event.values[2]);
+            }
+
+            @Override
+            public void onAccuracyChanged(Sensor s, int accuracy) {}
+        };
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        if (pm != null) {
+            if (burstLock == null) {
+                burstLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "iemabot:motion-burst");
+                burstLock.setReferenceCounted(false);
+            }
+            burstLock.acquire(durationMs + 10_000); // bounded
+        }
+        burstThread = new HandlerThread("motion-burst");
+        burstThread.start();
+        burstHandler = new Handler(burstThread.getLooper());
+        // No batching: the burst is short and its samples are wanted when it ends.
+        if (!sm.registerListener(burstListener, sensor, periodUs, burstHandler)) {
+            endBurst();
+            if (key == null) stopSelf();
+            return START_NOT_STICKY;
+        }
+        burstHandler.postDelayed(this::finishBurst, durationMs);
+        return START_NOT_STICKY;
+    }
+
+    /** Runs on the burst thread when the time is up. */
+    private void finishBurst() {
+        SensorManager sm = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+        if (sm != null && burstListener != null) sm.unregisterListener(burstListener);
+        double[] mags = burstMags == null ? new double[0] : java.util.Arrays.copyOf(burstMags, burstCount);
+        long startedAt = burstStartedAt;
+        endBurst();
+        try {
+            ActivityProvider.onBurst(this, mags, startedAt);
+        } catch (RuntimeException ignored) {
+            // a lost classification is a gap in the motion data, nothing else
+        }
+        if (key == null) stopSelf(); // nothing else is recording
+    }
+
+    /** Release the burst's listener, thread and wake lock (safe to call twice, and from onDestroy). */
+    private void endBurst() {
+        SensorManager sm = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+        if (sm != null && burstListener != null) sm.unregisterListener(burstListener);
+        burstListener = null;
+        if (burstHandler != null) burstHandler.removeCallbacksAndMessages(null);
+        burstHandler = null;
+        if (burstThread != null) burstThread.quitSafely();
+        burstThread = null;
+        if (burstLock != null && burstLock.isHeld()) burstLock.release();
     }
 
     private long endTime() {
@@ -247,7 +360,9 @@ public class AccelerometerService extends Service implements SensorEventListener
 
     /** Runs on the sensor thread every CHECK_MS: flush, rotate the batch, stop at the end of the window. */
     private void check() {
-        if (System.currentTimeMillis() >= endTime()) {
+        // Also stop when the participant has withdrawn consent or the study no longer collects it, not only at the end of the window.
+        SensingConfig cfg = SensingConfig.load(this);
+        if (System.currentTimeMillis() >= endTime() || cfg == null || !cfg.accelerometer) {
             stopSelf();
             return;
         }
@@ -293,6 +408,7 @@ public class AccelerometerService extends Service implements SensorEventListener
 
     @Override
     public void onDestroy() {
+        endBurst();
         if (sensorManager != null) sensorManager.unregisterListener(this);
         if (handler != null) {
             // The writer belongs to the sensor thread: close it there, after any sample still in flight.

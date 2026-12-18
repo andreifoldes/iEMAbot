@@ -91,7 +91,7 @@ class WearableEventsMirrorTest extends BaseDataFolderTestSetup {
 	}
 
 	public function test_a_refused_insert_is_an_error_and_nothing_is_half_stored() {
-		CollectedDataDb::connection()->exec("CREATE TRIGGER outage BEFORE INSERT ON wearable_events BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END");
+		\testConfigs\TestDb::failWrites(CollectedDataDb::connection(), 'outage', 'INSERT', 'wearable_events');
 
 		$this->expectException(\PDOException::class);
 		WearablesEventArchive::append(self::STUDY, self::USER, 'googlehealth', 'sleep', self::T0);

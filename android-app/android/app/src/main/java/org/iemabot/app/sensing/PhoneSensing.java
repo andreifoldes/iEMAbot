@@ -28,7 +28,7 @@ public final class PhoneSensing {
      */
     static void apply(Context ctx, boolean foreground) {
         SensingConfig cfg = SensingConfig.load(ctx);
-        ActivityTracker.sync(ctx, cfg);
+        SensingRuntime.reconcile(ctx, foreground ? "foreground" : "boot"); // windows, consent and every provider (activity recognition included)
         AccelerometerService.schedule(ctx, cfg, foreground);
         WorkManager wm = WorkManager.getInstance(ctx);
         if (cfg == null) {
@@ -58,13 +58,18 @@ public final class PhoneSensing {
 
     /** The participant left the study: stop everything and forget the configuration and queued data. */
     static void stopAll(Context ctx) {
+        SensingRuntime.stopEverything(ctx); // every provider and the runtime's alarms, while the configuration they read is still there
         SensingConfig.prefs(ctx).edit().clear().commit();
-        ActivityTracker.sync(ctx, null);
         AccelerometerService.schedule(ctx, null, false);
         AccelerometerService.stop(ctx);
         WorkManager.getInstance(ctx).cancelUniqueWork(SensingUploadWorker.WORK_NAME);
         WorkManager.getInstance(ctx).cancelUniqueWork(SensingUploadWorker.WIFI_WORK_NAME);
+        WorkManager.getInstance(ctx).cancelUniqueWork(StateSync.WORK_NAME);
         SensingStore.clear(ctx);
+        ConsentStore.clear(ctx);
+        WindowLog.clear(ctx);
+        ResponseState.clear(ctx);
+        DeviceKey.clear(ctx);
     }
 
     /** Activity recognition and alarms do not survive a reboot or an app update: set them up again. */

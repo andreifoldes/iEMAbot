@@ -134,7 +134,7 @@ class ResponsesExport {
 		// The index only lacks columns when the file was recreated on a variable change, which leaves a dated copy.
 		if($file === null || glob(dirname($file) . '/*_' . $identifier . '.csv')) {
 			$extra = $pdo->prepare(
-				"SELECT DISTINCT j.key FROM responses r, json_each(r.data) j WHERE r.study_id = :study AND $where ORDER BY j.key"
+				CollectedDataDb::dialect()->distinctResponseKeys($where)
 			);
 			$extra->execute($params);
 			foreach($extra->fetchAll(PDO::FETCH_COLUMN) as $name) {
@@ -145,7 +145,7 @@ class ResponsesExport {
 
 		$stmt = $pdo->prepare(
 			"SELECT data FROM responses WHERE study_id = :study AND $where
-			 ORDER BY CAST(json_extract(data, '\$.uploaded') AS INTEGER), id"
+			 ORDER BY CAST(" . CollectedDataDb::dialect()->jsonField('data', '$.uploaded') . " AS " . CollectedDataDb::dialect()->intType() . "), id"
 		);
 		$stmt->execute($params);
 		return [$keys, function() use ($stmt, $keys): \Generator {

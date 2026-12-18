@@ -140,6 +140,7 @@ class StudyStructureWithoutCsvTest extends SqliteIntegrityTestCase {
 	}
 
 	public function test_the_database_waits_for_the_disk_on_every_commit() {
+		\testConfigs\TestDb::skipUnlessSqlite($this);
 		CollectedDataDb::reset();
 
 		$this->assertSame(2, (int) CollectedDataDb::connection()->query('PRAGMA synchronous')->fetchColumn(), 'FULL');

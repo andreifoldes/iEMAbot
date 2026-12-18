@@ -125,7 +125,12 @@ describe('the Android native requests carry the device token', () => {
 
   it('the sensing upload sends it with the phone_sensing.php body, and keeps the batch on "other_device"', () => {
     const worker = read('sensing/SensingUploadWorker.java');
-    assert.match(between(worker, 'String body = "{', 'ByteArrayOutputStream gz'), /\\"deviceToken\\":" \+ JSONObject\.quote\(cfg\.deviceToken\)/);
+    // Both sensing requests (the data and the consent / sensor state / windows) start from SensingHttp.bodyStart, which adds the token.
+    assert.match(between(worker, 'String body = SensingHttp.bodyStart(', '+ ",\\"rows\\":["'), /SensingHttp\.bodyStart\(cfg, /);
+    assert.match(between(read('sensing/StateSync.java'), 'String body = SensingHttp.bodyStart(', 'SensingHttp.post('), /SensingHttp\.bodyStart\(cfg, /);
+    assert.match(between(read('sensing/SensingHttp.java'), 'static String bodyStart(', 'static JSONObject post('), /\\"deviceToken\\":" \+ JSONObject\.quote\(cfg\.deviceToken\)/);
+    // The consent round runs before the data and also stops on "other_device" without deleting anything.
+    assert.match(between(worker, '"other_device".equals(stateStatus)', 'SensingStore.sealAll(ctx)'), /return Result\.success\(\)/);
     const branch = between(worker, '"other_device".equals(status)', '"withdrawn".equals(status)');
     assert.match(branch, /return Result\.success\(\)/, 'other_device must end the round before the batch is deleted');
     assert.doesNotMatch(branch, /delete\(\)|stopAll|clear/, 'other_device must keep the batches and the sensing');
@@ -148,7 +153,7 @@ describe('the Android native requests carry the device token', () => {
       }
     };
     walk('');
-    assert.deepEqual(callers.sort(), ['MainActivity.java', 'NudgeWorker.java', 'sensing/SensingUploadWorker.java']);
+    assert.deepEqual(callers.sort(), ['MainActivity.java', 'NudgeWorker.java', 'sensing/SensingUploadWorker.java', 'sensing/StateSync.java']);
   });
 
   it('signing out stops the native background work before it lets go of the id', () => {

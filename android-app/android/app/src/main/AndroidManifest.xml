@@ -47,6 +47,8 @@
             android:exported="false"
             android:foregroundServiceType="health" />
         <receiver android:name=".sensing.AccelerometerService$AlarmReceiver" android:exported="false" />
+        <!-- Recording windows opening and closing, and readings that are due (SensingRuntime) -->
+        <receiver android:name=".sensing.SensingRuntime$Receiver" android:exported="false" />
         <receiver android:name=".sensing.ActivityTracker$Receiver" android:exported="false" />
         <receiver android:name=".sensing.PhoneSensing$BootReceiver" android:exported="false">
             <intent-filter>
@@ -64,6 +66,9 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
+
+        <!-- Location fixes from Play services / LocationManager (sensing/LocationProvider), also with the app closed -->
+        <receiver android:name=".sensing.LocationReceiver" android:exported="false" />
     </application>
 
     <!-- Permissions -->
@@ -77,6 +82,8 @@
          USE_EXACT_ALARM (API 33+) is granted automatically, so a signal at 20:00 fires at 20:00 and the app
          never has to send the participant to a system settings screen (ReminderStore). -->
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <!-- Android 12 and 12L (API 31-32) have no USE_EXACT_ALARM: there the participant may allow exact alarms in settings. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
     <!-- Phone sensing, used only when a study enables it (see sensing/). Activity recognition: runtime
          permission on Android 10+, Play services' install-time permission before. -->
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
@@ -89,6 +96,21 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
     <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Location and Wi-Fi sensing, used only when a study collects them and the participant allows it. Background location is
+         a separate grant the participant gives on Android's settings page. Wi-Fi scan results need location permission. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- Call metadata (time, duration, direction, hashed number), only when a study collects it. -->
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <!-- Sensors a phone may lack must not stop the app from installing on it. -->
+    <uses-feature android:name="android.hardware.location" android:required="false" />
+    <uses-feature android:name="android.hardware.wifi" android:required="false" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <uses-feature android:name="android.hardware.sensor.stepcounter" android:required="false" />
+    <uses-feature android:name="android.hardware.sensor.light" android:required="false" />
     <!-- Re-arm the planned reminders after a reboot (ReminderReceiver). -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 </manifest>

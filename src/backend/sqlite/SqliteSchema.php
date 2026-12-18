@@ -167,6 +167,11 @@ class SqliteSchema {
 
 		// One row per upload batch of phone sensing data: recognises a batch the app sends again, and gives the
 		// admin panel its per-stream overview without scanning sensor_data.
+		// `source` is the provider tier that produced the batch (e.g. `gms`, `platform`, `raw`), `app_version` the app that
+		// sent it, `spec_version` the version of the stream's row format and `window_mode` the recording window the study asked for
+		// when the data was taken (continuous | availability | response; v6, empty / 0 for batches of older apps). `device_model`
+		// (manufacturer and model, e.g. "samsung SM-A528B") and `os_version` (e.g. "Android 14 (API 34)") name the phone that
+		// sent the batch (v7; empty for older apps), so a participant who changes phone mid-study stays traceable.
 		'CREATE TABLE IF NOT EXISTS sensor_batches (
 			study_id INTEGER NOT NULL,
 			user_id TEXT NOT NULL,
@@ -174,9 +179,73 @@ class SqliteSchema {
 			batch_id TEXT NOT NULL,
 			row_count INTEGER NOT NULL,
 			received_at INTEGER NOT NULL,
+			source TEXT NOT NULL DEFAULT \'\',
+			app_version TEXT NOT NULL DEFAULT \'\',
+			spec_version INTEGER NOT NULL DEFAULT 0,
+			window_mode TEXT NOT NULL DEFAULT \'\',
+			device_model TEXT NOT NULL DEFAULT \'\',
+			os_version TEXT NOT NULL DEFAULT \'\',
 			PRIMARY KEY (study_id, user_id, stream, batch_id)
 		)',
 		'CREATE INDEX IF NOT EXISTS sensor_batches_stream ON sensor_batches (study_id, stream)',
+
+		// Append-only record of what a participant agreed to (v6): one row per switch of a consent unit (see
+		// PhoneSensingConsent). The latest row (by changed_at, then id) is the current choice; rows are never updated, so the
+		// history of consent is kept. `reason`: participant | study | withdraw.
+		'CREATE TABLE IF NOT EXISTS sensor_consent (
+			id INTEGER PRIMARY KEY,
+			study_id INTEGER NOT NULL,
+			user_id TEXT NOT NULL,
+			unit TEXT NOT NULL,
+			state TEXT NOT NULL,
+			reason TEXT NOT NULL,
+			changed_at INTEGER NOT NULL,
+			app_version TEXT NOT NULL,
+			received_at INTEGER NOT NULL,
+			UNIQUE (study_id, user_id, unit, changed_at, state)
+		)',
+		'CREATE INDEX IF NOT EXISTS sensor_consent_user ON sensor_consent (study_id, user_id, unit, changed_at)',
+
+		// One row per window in which a sensor was asked to record (v6), reported by the phone once the window is over:
+		// `mode` continuous (a calendar day) | availability (signal until its completion window ends) | response (questionnaire
+		// open until submitted or closed). Tells "nothing happened" from "was not recording": a window without rows in
+		// sensor_data is a quiet window, a missing window is a gap. `questionnaire_id` and `prompt_time` (the scheduled time,
+		// 0 for a prompt that was not scheduled) tie a window to its prompt, `entry_id` to the response. `status`: complete |
+		// truncated (the phone stopped early: battery, permission, reboot) | abandoned (questionnaire closed unanswered).
+		'CREATE TABLE IF NOT EXISTS sensor_windows (
+			id INTEGER PRIMARY KEY,
+			study_id INTEGER NOT NULL,
+			user_id TEXT NOT NULL,
+			unit TEXT NOT NULL,
+			mode TEXT NOT NULL,
+			start_time INTEGER NOT NULL,
+			end_time INTEGER NOT NULL,
+			questionnaire_id INTEGER NOT NULL DEFAULT 0,
+			prompt_time INTEGER NOT NULL DEFAULT 0,
+			entry_id TEXT NOT NULL DEFAULT \'\',
+			status TEXT NOT NULL,
+			received_at INTEGER NOT NULL,
+			UNIQUE (study_id, user_id, unit, mode, start_time)
+		)',
+		'CREATE INDEX IF NOT EXISTS sensor_windows_user ON sensor_windows (study_id, user_id, unit, start_time)',
+
+		// What the phone reports about each sensor (v6): the provider tier in use, the permission state,
+		// battery-optimisation state and the last sample. One row per participant and unit, replaced by newer reports; it
+		// explains gaps in the data (permission revoked, battery saver) without scanning sensor_data. `device_model` and
+		// `os_version` (v7) are the phone that sent the latest report; a report that leaves them out keeps the known values.
+		'CREATE TABLE IF NOT EXISTS sensor_device_state (
+			study_id INTEGER NOT NULL,
+			user_id TEXT NOT NULL,
+			unit TEXT NOT NULL,
+			tier TEXT NOT NULL,
+			permission TEXT NOT NULL,
+			battery_opt TEXT NOT NULL,
+			last_sample_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			device_model TEXT NOT NULL DEFAULT \'\',
+			os_version TEXT NOT NULL DEFAULT \'\',
+			PRIMARY KEY (study_id, user_id, unit)
+		)',
 
 		'CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
 	];
@@ -200,11 +269,49 @@ class SqliteSchema {
 		// v3: sensor_data, sensor_chunks and sensor_batches added (created below).
 		// v4: wearable_events added (created below).
 		// v5: researcher_messages added (created below).
+		// v6: see after the CREATE statements (sensor_batches columns, sensor_consent, sensor_device_state, sensor_windows).
+		// v7: see after the CREATE statements (device_model and os_version on sensor_batches and sensor_device_state).
 
 		foreach(self::TABLES as $sql)
 			$pdo->exec($sql);
 
+		// v6: sensor_batches gained source, app_version, spec_version and window_mode; sensor_consent, sensor_device_state and sensor_windows were added
+		// (created above). A database from before v6 has the old sensor_batches, so the columns are added when missing.
+		$have = array_column($pdo->query('PRAGMA table_info(sensor_batches)')->fetchAll(PDO::FETCH_ASSOC), 'name');
+		foreach(['source' => "TEXT NOT NULL DEFAULT ''", 'app_version' => "TEXT NOT NULL DEFAULT ''", 'spec_version' => 'INTEGER NOT NULL DEFAULT 0', 'window_mode' => "TEXT NOT NULL DEFAULT ''"] as $column => $ddl) {
+			if(in_array($column, $have, true))
+				continue;
+			try {
+				$pdo->exec("ALTER TABLE sensor_batches ADD COLUMN $column $ddl");
+			}
+			catch(\PDOException $e) {
+				// A request that got here at the same moment added it first.
+				if(stripos($e->getMessage(), 'duplicate column') === false)
+					throw $e;
+			}
+		}
+
+		// v7: sensor_batches and sensor_device_state gained device_model and os_version (the phone that sent the data).
+		foreach(['sensor_batches', 'sensor_device_state'] as $table)
+			self::addMissingColumns($pdo, $table, ['device_model' => "TEXT NOT NULL DEFAULT ''", 'os_version' => "TEXT NOT NULL DEFAULT ''"]);
+
 		$pdo->prepare('INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)')
 			->execute(['schema_version', (string) $version]);
+	}
+
+	/** Adds the columns a table does not have yet; a request that adds one at the same moment is fine. */
+	private static function addMissingColumns(PDO $pdo, string $table, array $columns): void {
+		$have = array_column($pdo->query("PRAGMA table_info($table)")->fetchAll(PDO::FETCH_ASSOC), 'name');
+		foreach($columns as $column => $ddl) {
+			if(in_array($column, $have, true))
+				continue;
+			try {
+				$pdo->exec("ALTER TABLE $table ADD COLUMN $column $ddl");
+			}
+			catch(\PDOException $e) {
+				if(stripos($e->getMessage(), 'duplicate column') === false)
+					throw $e;
+			}
+		}
 	}
 }

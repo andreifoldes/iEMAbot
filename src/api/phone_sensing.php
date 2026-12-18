@@ -1,13 +1,13 @@
 <?php
 
-use backend\participants\ParticipantDeviceLock;
 use backend\Configs;
 use backend\exceptions\CriticalException;
-use backend\fileSystem\PathsFS;
 use backend\JsonOutput;
 use backend\Main;
+use backend\PhoneSensingPolicy;
+use backend\PhoneSensingRequest;
+use backend\PhoneSensingState;
 use backend\PhoneSensingStore;
-use backend\SecretCompare;
 
 require_once dirname(__FILE__, 2) .'/backend/autoload.php';
 
@@ -15,13 +15,18 @@ require_once dirname(__FILE__, 2) .'/backend/autoload.php';
  * Upload of phone sensing data by the native Android app's background job (see PhoneSensingStore for
  * the streams and their columns). One request carries one batch of one stream.
  *
- * POST {studyId, userId, accessKey?, serverVersion, stream, batchId, rows: [[...], ...]}
+ * POST {studyId, userId, accessKey?, serverVersion, stream, batchId, rows: [[...], ...], source?, appVersion?, specVersion?, windowMode?,
+ *       deviceModel?, osVersion?}
+ *   deviceModel / osVersion name the phone that took the batch ("samsung SM-A528B", "Android 14 (API 34)"); stored with it.
  *   The body may be gzip-compressed (Content-Encoding: gzip); accelerometer batches are large.
  *   batchId  unique per batch on the device: a batch whose response was lost and that is sent again is
  *            acknowledged without being stored twice.
  * Response dataset: {stored, status}
  *   status `ok` | `duplicate`: the batch is on the server, the app deletes it.
  *   status `disabled`: the study does not collect this stream (any more), the app deletes the batch.
+ *   status `not_consented`: none of the rows was recorded while the participant had the sensor on (an optional sensor), the app
+ *                            deletes the batch. Rows taken while it was on are kept even if it was switched off before the upload.
+ *                            The app sends its consent changes (phone_sensing_state.php) before it uploads data.
  *   status `rejected`: malformed rows (see `reason`), the app deletes the batch.
  *   status `withdrawn`: the participant has left the study, the app stops sensing and deletes everything.
  * Any error (e.g. the participant's enrolment has not reached the server yet) means: keep it, try later.
@@ -33,16 +38,8 @@ if(!$dataStore->isReady()) {
 	return;
 }
 
-$raw = Main::getRawPostInput();
-if(stripos($_SERVER['HTTP_CONTENT_ENCODING'] ?? '', 'gzip') !== false) {
-	$raw = @gzdecode($raw);
-	if($raw === false) {
-		echo JsonOutput::error('Malformed data');
-		return;
-	}
-}
-$json = json_decode($raw, true);
-if(!is_array($json) || !isset($json['userId'], $json['studyId'], $json['serverVersion'], $json['stream'], $json['batchId'], $json['rows'])) {
+$json = PhoneSensingRequest::body();
+if($json === null || !isset($json['userId'], $json['studyId'], $json['serverVersion'], $json['stream'], $json['batchId'], $json['rows'])) {
 	echo JsonOutput::error('Missing data');
 	return;
 }
@@ -62,48 +59,15 @@ if($studyId <= 0 || $userId === '' || !Main::strictCheckInput($userId) || !isset
 }
 
 try {
-	$studyStore = $dataStore->getStudyStore();
-	if($studyStore->isLocked($studyId)) {
-		echo JsonOutput::error('This study is locked');
-		return;
-	}
-	try {
-		$study = json_decode($studyStore->getStudyConfigAsJson($studyId), true);
-	}
-	catch(Throwable $e) {
-		$study = null; // unknown study id: a client error, not a server fault
-	}
-	if(!is_array($study)) {
-		echo JsonOutput::error('Study not found');
-		return;
-	}
-
-	$accessKeys = $dataStore->getStudyMetadataStore($studyId)->getAccessKeys();
-	if(sizeof($accessKeys) && !SecretCompare::inList($accessKeys, strtolower(trim((string) ($json['accessKey'] ?? ''))))) {
-		echo JsonOutput::error('Wrong accessKey');
-		return;
-	}
-
-	// A participant who left the study is told so whichever device asks (before the device lock, which a device left behind
-	// would otherwise answer first: it would never learn that sensing has to stop).
-	if(file_exists(PathsFS::fileWithdrawn($studyId, $userId))) {
-		echo JsonOutput::successObj(['stored' => 0, 'status' => 'withdrawn']);
-		return;
-	}
-	if(ParticipantDeviceLock::refusal($studyId, $userId, ParticipantDeviceLock::cleanToken($json['deviceToken'] ?? null)) !== null) {
-		echo JsonOutput::successObj(['stored' => 0, 'status' => 'other_device']);
-		return;
-	}
-	// Only enrolled participants: the `joined` dataset creates this record. Until it arrives the app retries.
-	if(!file_exists(PathsFS::fileUserData($studyId, $userId))) {
-		echo JsonOutput::error('Unknown participant');
+	[$study, $refusal] = PhoneSensingRequest::authorize($dataStore, $studyId, $userId, $json);
+	if($refusal !== null) {
+		echo $refusal;
 		return;
 	}
 	if(!PhoneSensingStore::streamEnabled($study, $stream)) {
 		echo JsonOutput::successObj(['stored' => 0, 'status' => 'disabled']);
 		return;
 	}
-
 	try {
 		$rows = PhoneSensingStore::validateRows($stream, $json['rows']);
 	}
@@ -112,7 +76,26 @@ try {
 		echo JsonOutput::successObj(['stored' => 0, 'status' => 'rejected', 'reason' => $e->getMessage()]);
 		return;
 	}
-	$stored = PhoneSensingStore::storeBatch($studyId, $userId, $stream, $batchId, $rows);
+	// The study collects it, but only what was recorded while the participant had the sensor on may be kept (consent is judged
+	// by when a row was taken, not when it is uploaded). Nothing left: the app drops the batch.
+	if($rows) {
+		$rows = PhoneSensingPolicy::allowedRows($study, $studyId, $userId, $stream, $rows);
+		if(!$rows) {
+			echo JsonOutput::successObj(['stored' => 0, 'status' => 'not_consented']);
+			return;
+		}
+	}
+	// Where the data came from (provider tier, app and row-format version) and which recording window the study asked for;
+	// optional, older apps send none of it.
+	$meta = [
+		'source' => PhoneSensingState::token($json['source'] ?? ''),
+		'appVersion' => PhoneSensingState::token($json['appVersion'] ?? ''),
+		'deviceModel' => PhoneSensingState::label($json['deviceModel'] ?? '', 64),
+		'osVersion' => PhoneSensingState::label($json['osVersion'] ?? '', 32),
+		'specVersion' => max(0, min(1000, (int) ($json['specVersion'] ?? 0))),
+		'windowMode' => in_array($json['windowMode'] ?? null, PhoneSensingPolicy::WINDOW_MODES, true) ? $json['windowMode'] : '',
+	];
+	$stored = PhoneSensingStore::storeBatch($studyId, $userId, $stream, $batchId, $rows, $meta);
 	echo JsonOutput::successObj($stored === null ? ['stored' => 0, 'status' => 'duplicate'] : ['stored' => $stored, 'status' => 'ok']);
 }
 catch(Throwable $e) {

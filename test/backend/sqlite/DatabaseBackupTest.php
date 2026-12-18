@@ -18,6 +18,7 @@ class DatabaseBackupTest extends BaseDataFolderTestSetup {
 	private string $folder;
 
 	protected function setUp(): void {
+		\testConfigs\TestDb::skipUnlessSqlite($this);
 		self::setUpBeforeClass();
 		CollectedDataDb::reset();
 		$this->createEmptyStudy(self::STUDY);

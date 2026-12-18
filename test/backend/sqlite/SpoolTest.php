@@ -32,7 +32,7 @@ class SpoolTest extends BaseDataFolderTestSetup {
 	}
 
 	private function responses(int $study = self::STUDY): array {
-		$stmt = CollectedDataDb::connection()->prepare('SELECT user_id, entry_id, kind, questionnaire_id, data FROM responses WHERE study_id = ? ORDER BY user_id, CAST(entry_id AS INTEGER), kind');
+		$stmt = CollectedDataDb::connection()->prepare('SELECT user_id, entry_id, kind, questionnaire_id, data FROM responses WHERE study_id = ? ORDER BY user_id, CAST(entry_id AS ' . CollectedDataDb::dialect()->intType() . '), kind');
 		$stmt->execute([$study]);
 		return $stmt->fetchAll(PDO::FETCH_ASSOC);
 	}
@@ -92,14 +92,14 @@ class SpoolTest extends BaseDataFolderTestSetup {
 		Spool::append(self::STUDY, CollectedDataDb::KIND_QUESTIONNAIRE, 5, [$this->row('a', 1)]);
 		Spool::append(self::STUDY, CollectedDataDb::KIND_EVENT, null, [$this->row('a', 2)]);
 		$pdo = CollectedDataDb::connection();
-		$pdo->exec("CREATE TRIGGER outage BEFORE INSERT ON responses WHEN NEW.kind = 'questionnaire' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END");
+		\testConfigs\TestDb::failWrites($pdo, 'outage', 'INSERT', 'responses', "NEW.kind = 'questionnaire'");
 
 		$result = Spool::import($pdo);
 
 		$this->assertSame(['imported' => 1, 'remaining' => 1], $result, 'the refused row stays, the accepted one goes');
 		$this->assertSame(1, Spool::pendingCount());
 		$this->assertCount(1, $this->responses());
-		$pdo->exec('DROP TRIGGER outage');
+		\testConfigs\TestDb::restoreWrites($pdo, 'outage');
 		$this->assertSame(['imported' => 1, 'remaining' => 0], Spool::import($pdo));
 		$this->assertCount(2, $this->responses());
 	}

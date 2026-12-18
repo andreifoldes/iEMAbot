@@ -61,7 +61,7 @@ class WearablesWithoutCsvTest extends BaseDataFolderTestSetup {
 	}
 
 	public function test_when_the_database_refuses_the_caller_hears_about_it_and_nothing_is_half_stored() {
-		CollectedDataDb::connection()->exec("CREATE TRIGGER outage BEFORE INSERT ON wearable_measurements BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END");
+		\testConfigs\TestDb::failWrites(CollectedDataDb::connection(), 'outage', 'INSERT', 'wearable_measurements');
 
 		try {
 			WearablesDataStore::append(self::STUDY, 'alice', 'withings', [$this->measurement('2026-11-02', 70), $this->measurement('2026-11-03', 71)]);
@@ -71,7 +71,7 @@ class WearablesWithoutCsvTest extends BaseDataFolderTestSetup {
 			$this->assertStringContainsString('disk I/O error', $e->getMessage());
 		}
 		$this->assertSame([], $this->rows('wearable_measurements'));
-		CollectedDataDb::connection()->exec('DROP TRIGGER outage');
+		\testConfigs\TestDb::restoreWrites(CollectedDataDb::connection(), 'outage');
 		$this->assertSame(2, WearablesDataStore::append(self::STUDY, 'alice', 'withings', [$this->measurement('2026-11-02', 70), $this->measurement('2026-11-03', 71)]));
 		$this->assertCount(2, $this->rows('wearable_measurements'));
 	}
@@ -91,7 +91,7 @@ class WearablesWithoutCsvTest extends BaseDataFolderTestSetup {
 	}
 
 	public function test_a_refused_notification_is_an_error_not_a_silent_loss() {
-		CollectedDataDb::connection()->exec("CREATE TRIGGER outage BEFORE INSERT ON wearable_events BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END");
+		\testConfigs\TestDb::failWrites(CollectedDataDb::connection(), 'outage', 'INSERT', 'wearable_events');
 
 		$this->expectException(\PDOException::class);
 		WearablesEventArchive::append(self::STUDY, 'alice', 'googlehealth', 'sleep', self::T0);

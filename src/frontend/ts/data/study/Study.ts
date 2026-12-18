@@ -99,6 +99,37 @@ export class Study extends DataStructure implements TranslatableRootInterface {
 	public phoneSensingAccelAfterMin = this.primitive<number>("phoneSensingAccelAfterMin", 10)
 	public phoneSensingAccelHz = this.primitive<number>("phoneSensingAccelHz", 20)
 	public phoneSensingUsage = this.primitive<string>("phoneSensingUsage", "")
+	// Battery: charge level, charging state and battery saver, about every 15 minutes, as a proxy for phone use.
+	public phoneSensingBattery = this.primitive<boolean>("phoneSensingBattery", false)
+	// Which of the sensors above the participant decides on in the app's settings: any of "light", "activity",
+	// "accelerometer", "usage", "battery". A sensor not listed is required (collected from everyone).
+	public phoneSensingOptional = this.primitiveArray<string>("phoneSensingOptional")
+	// When each sensor records: "continuous" (all day), "availability" (from the signal until the questionnaire can
+	// no longer be answered) or "response" (from opening the questionnaire until it is submitted or closed).
+	// "" = what the app did before windows existed (light "response", accelerometer "availability", others "continuous").
+	public phoneSensingWindowLight = this.primitive<string>("phoneSensingWindowLight", "")
+	public phoneSensingWindowActivity = this.primitive<string>("phoneSensingWindowActivity", "")
+	public phoneSensingWindowAccelerometer = this.primitive<string>("phoneSensingWindowAccelerometer", "")
+	public phoneSensingWindowUsage = this.primitive<string>("phoneSensingWindowUsage", "")
+	public phoneSensingWindowBattery = this.primitive<string>("phoneSensingWindowBattery", "")
+	// More sensors: screen on/off and lock events (needs Usage access), steps, location, Wi-Fi access points seen (hashed)
+	// and call log metadata (time, duration, direction, hashed number). Each has its own window like the others.
+	// Location and Wi-Fi sample every phoneSensingLocationMinutes / phoneSensingWifiMinutes (continuous light every
+	// phoneSensingLightMinutes); with phoneSensingLocationCoarse the phone rounds positions to about 100 m.
+	public phoneSensingScreen = this.primitive<boolean>("phoneSensingScreen", false)
+	public phoneSensingSteps = this.primitive<boolean>("phoneSensingSteps", false)
+	public phoneSensingLocation = this.primitive<boolean>("phoneSensingLocation", false)
+	public phoneSensingWifi = this.primitive<boolean>("phoneSensingWifi", false)
+	public phoneSensingCalls = this.primitive<boolean>("phoneSensingCalls", false)
+	public phoneSensingWindowScreen = this.primitive<string>("phoneSensingWindowScreen", "")
+	public phoneSensingWindowSteps = this.primitive<string>("phoneSensingWindowSteps", "")
+	public phoneSensingWindowLocation = this.primitive<string>("phoneSensingWindowLocation", "")
+	public phoneSensingWindowWifi = this.primitive<string>("phoneSensingWindowWifi", "")
+	public phoneSensingWindowCalls = this.primitive<string>("phoneSensingWindowCalls", "")
+	public phoneSensingLocationMinutes = this.primitive<number>("phoneSensingLocationMinutes", 5)
+	public phoneSensingLocationCoarse = this.primitive<boolean>("phoneSensingLocationCoarse", false)
+	public phoneSensingWifiMinutes = this.primitive<number>("phoneSensingWifiMinutes", 15)
+	public phoneSensingLightMinutes = this.primitive<number>("phoneSensingLightMinutes", 5)
 	// When the app uploads what it sensed: "any" connection, "wifi_preferred" (mobile data only once data has
 	// waited phoneSensingWifiFallbackHours for Wi-Fi) or "wifi_only". With phoneSensingParticipantNetwork the
 	// participant may pick "any" or "wifi_preferred" in the app (not when the study says "wifi_only").

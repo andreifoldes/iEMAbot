@@ -19,6 +19,7 @@ class LegacyCsvPurgeTest extends BaseDataFolderTestSetup {
 	private string $backup;
 
 	protected function setUp(): void {
+		\testConfigs\TestDb::skipUnlessSqlite($this);
 		self::setUpBeforeClass();
 		CollectedDataDb::reset();
 		Configs::resetConfig(array_merge(Configs::getAll(), ['sqlite_enabled' => true]));

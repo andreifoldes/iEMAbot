@@ -178,7 +178,7 @@ class WearableDataIntegrityTest extends BaseDataFolderTestSetup {
 	}
 
 	public function test_a_refused_insert_is_an_error_so_the_sync_fetches_those_days_again() {
-		CollectedDataDb::connection()->exec("CREATE TRIGGER outage BEFORE INSERT ON wearable_measurements BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END");
+		\testConfigs\TestDb::failWrites(CollectedDataDb::connection(), 'outage', 'INSERT', 'wearable_measurements');
 		$rows = $this->download('withings', 'weight');
 
 		try {
@@ -189,7 +189,7 @@ class WearableDataIntegrityTest extends BaseDataFolderTestSetup {
 			$this->assertStringContainsString('disk I/O error', $e->getMessage());
 		}
 		$this->assertSame([], $this->dbRows('withings'), 'nothing half stored');
-		CollectedDataDb::connection()->exec('DROP TRIGGER outage');
+		\testConfigs\TestDb::restoreWrites(CollectedDataDb::connection(), 'outage');
 		$this->assertSame(count($rows), WearablesDataStore::append(self::STUDY, self::USER, 'withings', $rows), 'the next sync keeps them');
 		$this->assertCount(count($rows), $this->dbRows('withings'));
 		$this->assertReconciled();

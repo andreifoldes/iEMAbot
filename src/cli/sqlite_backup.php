@@ -20,6 +20,11 @@ use backend\Main;
 use backend\sqlite\CollectedDataDb;
 use backend\sqlite\DatabaseBackup;
 
+if(CollectedDataDb::dialect()->name() !== 'sqlite') {
+	fwrite(STDERR, "db_driver is mysql: this tool copies the SQLite file. A MySQL database is backed up by the server (Azure Database for MySQL keeps automatic backups with point-in-time restore); see the docs, MySQL backend.\n");
+	exit(1);
+}
+
 $options = getopt('', ['to:', 'keep::']);
 if(empty($options['to'])) {
 	fwrite(STDERR, "Usage: php sqlite_backup.php --to=/absolute/folder [--keep=14]\n");

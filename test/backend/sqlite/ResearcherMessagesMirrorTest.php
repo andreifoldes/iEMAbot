@@ -176,8 +176,8 @@ class ResearcherMessagesMirrorTest extends BaseDataFolderTestSetup {
 	public function test_nothing_is_lost_while_database_writes_fail_and_the_backfill_restores_the_right_states() {
 		$first = $this->send('one');
 		$second = $this->send('two');
-		CollectedDataDb::connection()->exec("CREATE TRIGGER outage BEFORE UPDATE ON researcher_messages BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END");
-		CollectedDataDb::connection()->exec("CREATE TRIGGER outage2 BEFORE INSERT ON researcher_messages BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END");
+		\testConfigs\TestDb::failWrites(CollectedDataDb::connection(), 'outage', 'UPDATE', 'researcher_messages');
+		\testConfigs\TestDb::failWrites(CollectedDataDb::connection(), 'outage2', 'INSERT', 'researcher_messages');
 
 		$third = $this->send('three'); // the file still gets it
 		$this->appFetches($first);     // and the file still records the archive/delivery
@@ -186,8 +186,8 @@ class ResearcherMessagesMirrorTest extends BaseDataFolderTestSetup {
 		$this->assertArrayNotHasKey($third, $this->rows());
 		$this->assertFalse((new CollectedDataReconcile(CollectedDataDb::connection()))->run()['consistent'], 'the reconcile must notice stale and missing rows');
 
-		CollectedDataDb::connection()->exec('DROP TRIGGER outage');
-		CollectedDataDb::connection()->exec('DROP TRIGGER outage2');
+		\testConfigs\TestDb::restoreWrites(CollectedDataDb::connection(), 'outage');
+		\testConfigs\TestDb::restoreWrites(CollectedDataDb::connection(), 'outage2');
 		$this->backfill();
 
 		$this->assertSame('archived', $this->rows()[$first]['state']);

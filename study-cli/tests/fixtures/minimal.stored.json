@@ -2,6 +2,7 @@
     "config": {
         "wearablesProviders": [],
         "wearablesDataTypes": [],
+        "phoneSensingOptional": [],
         "accessKeys": [],
         "langCodes": [
             "en"

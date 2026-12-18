@@ -202,7 +202,7 @@
 	"pwa_sensing_activity_title": "Fysisk aktivitet",
 	"pwa_sensing_activity_waiting": "Venter på din tillatelse.",
 	"pwa_sensing_allow": "Tillat",
-	"pwa_sensing_footer": "Innsamlede data sendes til forskningsserveren i bakgrunnen. Spørresvarene dine blir alltid sendt direkte, via enhver forbindelse. Forlater studien stoppes diktsamlingen og sletter noe som ennå ikke er sendt.",
+	"pwa_sensing_footer": "Innsamlede data sendes til forskningsserveren i bakgrunnen. Spørresvarene dine blir alltid sendt direkte, via enhver forbindelse.",
 	"pwa_sensing_intro": "Denne studien samler inn noe informasjon fra telefonen for å forstå tidspunktene som ligger til grunn for dine spørreundersøkelser. Her kan du se hva som samles inn og om det virker.",
 	"pwa_sensing_last_sent": "Siste sendt: %s",
 	"pwa_sensing_light_detail": "Hvor lyst det er rundt deg, måles når du åpner og fullfører et spørreskjema.",

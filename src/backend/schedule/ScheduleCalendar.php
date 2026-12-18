@@ -268,9 +268,10 @@ class ScheduleCalendar {
 	 */
 	public static function responses(array $study, int $studyId, ?string $onlyUserId = null): array {
 		$qids = array_values(array_map('intval', Schedule::questionnaireIds($study)));
-		if(empty($qids) || !is_file(CollectedDataDb::path()))
+		if(empty($qids) || !CollectedDataDb::exists())
 			return [];
-		$sql = 'SELECT questionnaire_id, user_id, response_time, json_extract(data, \'$.timezone\') AS zone, json_extract(data, \'$.timezoneOffset\') AS offset
+		$dialect = CollectedDataDb::dialect();
+		$sql = 'SELECT questionnaire_id, user_id, response_time, ' . $dialect->jsonField('data', '$.timezone') . ' AS zone, ' . $dialect->jsonField('data', '$.timezoneOffset') . ' AS tz_offset
 			FROM responses WHERE study_id = ? AND kind = ? AND questionnaire_id IN (' . implode(',', $qids) . ')';
 		$params = [$studyId, CollectedDataDb::KIND_QUESTIONNAIRE];
 		if($onlyUserId !== null) {
@@ -287,7 +288,7 @@ class ScheduleCalendar {
 				continue;
 			$out[$userId]['completions'][] = ['qid' => (int) $row['questionnaire_id'], 't' => $t];
 			$name = trim((string) $row['zone']);
-			$offset = trim((string) $row['offset']);
+			$offset = trim((string) $row['tz_offset']);
 			if(($name !== '' || is_numeric($offset)) && $t >= (int) ($out[$userId]['tz']['t'] ?? 0))
 				$out[$userId]['tz'] = ['name' => $name, 'offsetMin' => is_numeric($offset) ? (int) $offset : null, 't' => $t];
 		}

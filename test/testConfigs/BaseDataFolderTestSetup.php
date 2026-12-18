@@ -24,6 +24,7 @@ abstract class BaseDataFolderTestSetup extends BaseTestSetup {
 		$initializer = new ESMiraInitializerFS();
 		$initializer->create($accountName, $password);
 		\backend\sqlite\CollectedDataDb::reset(); // the folder is new: a cached connection would still write into the old, deleted database
+		TestDb::dropAll(); // (MySQL runs: the database is not in the folder, so it is emptied too)
 	}
 	
 	static function setUpBeforeClass(): void {

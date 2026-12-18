@@ -1,6 +1,6 @@
 {
 	"name": "web",
-	"version": "3.7.52",
+	"version": "3.7.58",
 	"description": "This is the web server module for ESMira",
 	"keywords": [
 		"open-source",

@@ -38,6 +38,7 @@ clients keep working.
 | `wearables_status.php` | POST | Connected providers, last sync and `needsReconnect` (provider rejected the link). | **fork** |
 | `wearables_disconnect.php` | POST | Delete the token and cursor for a provider: collection stops, data collected so far stays. | **fork** |
 | `phone_sensing.php` | POST | Android app's upload of phone sensing data (light, activity, accelerometer, app usage), one batch per request; see [Phone sensing](./channels/phone-sensing.md). | **fork** |
+| `phone_sensing_state.php` | POST | Android app's phone sensing consent choices, sensor state and finished recording windows; answers what the study collects and whether each sensor may record now; see [Phone sensing](./channels/phone-sensing.md#consent-and-recording-windows). | **fork** |
 
 The remaining upstream participant endpoints are `access.php`, `app_install_instructions.php`,
 `questionnaire.php`, `reward.php`, `save_errors.php`, `save_merlin_log.php`, `server_statistics.php`,

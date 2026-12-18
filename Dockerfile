@@ -13,17 +13,19 @@
 # npm install
 # npm run prod
 
-# php:8.5.11-apache
-FROM php:8.5.11-apache@sha256:47e6d8849049375e0d19e81f1b391ed88828d4653e0d1b00822185b66b564e8b
+# php:8.5.14-apache
+FROM php:8.5.14-apache@sha256:52245f6a7419677c7564380cd0ea12910198550b8bf041de9726ab13aabac570
 # mlocati/docker-php-extension-installer 2.13.2 (the checksum is of the release asset install-php-extensions)
 ADD --chmod=0755 --checksum=sha256:27fa8d80bd4e22feb9ddcadff1ca40c8f3e8ea942eb2dd8f446ed1afd2f2f0ab https://github.com/mlocati/docker-php-extension-installer/releases/download/2.13.2/install-php-extensions /usr/local/bin/
 # gmp + mbstring + curl are required by minishlink/web-push (VAPID signing,
 # payload encryption, and the HTTP client used to reach push services).
 # sodium encrypts stored wearable OAuth tokens at rest (backend/wearables/).
-RUN install-php-extensions zip gmp mbstring curl sodium
+RUN install-php-extensions zip gmp mbstring curl sodium pdo_mysql
 # pdo_sqlite backs the collected-data database (esmira_data/iemabot.sqlite, see backend/sqlite/).
 # It is compiled into the official php image; fail the build loudly if that ever stops being true.
 RUN php -m | grep -qi '^pdo_sqlite$'
+# pdo_mysql is the optional MySQL backend for the same database (db_driver = mysql, Azure Database for MySQL).
+RUN php -m | grep -qi '^pdo_mysql$'
 
 #RUN apt-get update
 #RUN apt-get install -y php8.0-zip

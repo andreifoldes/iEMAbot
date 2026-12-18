@@ -30,6 +30,8 @@ final class SensingStore {
     static final long MAX_OPEN_BYTES = 400_000;
     private static final String OPEN = ".open";
     private static final String READY = ".jsonl";
+    /** In a file name, what follows is the batch's source tier and window: "&lt;stream&gt;.&lt;id&gt;@&lt;tier&gt;~&lt;window&gt;.jsonl". */
+    private static final String META = "@";
 
     private SensingStore() {}
 
@@ -44,16 +46,28 @@ final class SensingStore {
         return new File(dir(ctx), key + OPEN);
     }
 
-    /** Append one row to a stream. */
-    static synchronized void append(Context ctx, String stream, JSONArray row) {
-        File f = openFile(ctx, stream);
+    /** Append one row to a stream (no provider tier or window to report). */
+    static void append(Context ctx, String stream, JSONArray row) {
+        appendTo(ctx, stream, stream, row);
+    }
+
+    /**
+     * Append one row, noting how it was taken: `source` is the provider tier (SensorProvider.TIER_*), `window` the recording window
+     * the study asked for. Rows with different notes never share a batch, so each batch can say where its rows came from.
+     */
+    static void append(Context ctx, String stream, JSONArray row, String source, String window) {
+        appendTo(ctx, stream, stream + META + source + "~" + window, row);
+    }
+
+    private static synchronized void appendTo(Context ctx, String stream, String key, JSONArray row) {
+        File f = openFile(ctx, key);
         try (Writer w = new OutputStreamWriter(new FileOutputStream(f, true), StandardCharsets.UTF_8)) {
             w.write(row.toString());
             w.write('\n');
         } catch (IOException ignored) {
             return; // a full disk loses this row, nothing else to do
         }
-        if (f.length() > MAX_OPEN_BYTES) seal(ctx, stream);
+        if (f.length() > MAX_OPEN_BYTES) seal(ctx, key);
     }
 
     /** Turn an open file into an upload batch. */
@@ -65,11 +79,14 @@ final class SensingStore {
             f.delete();
             return;
         }
-        int dot = key.indexOf('.');
-        String stream = dot < 0 ? key : key.substring(0, dot);
+        int at = key.indexOf(META);
+        String base = at < 0 ? key : key.substring(0, at);
+        String meta = at < 0 ? "" : key.substring(at);
+        int dot = base.indexOf('.');
+        String stream = dot < 0 ? base : base.substring(0, dot);
         String id = System.currentTimeMillis() + "-" + UUID.randomUUID().toString().substring(0, 8);
         //noinspection ResultOfMethodCallIgnored
-        f.renameTo(new File(dir(ctx), stream + "." + id + READY));
+        f.renameTo(new File(dir(ctx), stream + "." + id + meta + READY));
     }
 
     /** Seal every open file, except the one an accelerometer recording is writing right now. */
@@ -93,12 +110,25 @@ final class SensingStore {
         return new ArrayList<>(Arrays.asList(files));
     }
 
-    /** The stream a batch belongs to and its batch id ("accelerometer" and "1729…-ab12cd34"). */
+    /**
+     * What a batch file says: the stream it belongs to, its batch id, and the source tier and window its rows were taken with
+     * ("accelerometer", "1729…-ab12cd34", "gms", "continuous"; the last two are "" for rows that did not note them).
+     */
     static String[] parse(File batch) {
         String name = batch.getName();
         String base = name.substring(0, name.length() - READY.length());
+        String source = "";
+        String window = "";
+        int at = base.indexOf(META);
+        if (at >= 0) {
+            String meta = base.substring(at + 1);
+            base = base.substring(0, at);
+            int tilde = meta.indexOf('~');
+            source = tilde < 0 ? meta : meta.substring(0, tilde);
+            window = tilde < 0 ? "" : meta.substring(tilde + 1);
+        }
         int dot = base.indexOf('.');
-        return new String[] { base.substring(0, dot), base.substring(dot + 1) };
+        return new String[] { base.substring(0, dot), base.substring(dot + 1), source, window };
     }
 
     static synchronized int pendingCount(Context ctx) {

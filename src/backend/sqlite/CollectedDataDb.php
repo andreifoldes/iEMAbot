@@ -23,20 +23,75 @@ use Throwable;
  * Every write is best-effort: a database problem is reported once per request and never breaks
  * data collection or the acknowledgement sent to the participant's app.
  *
+ * The engine is SQLite unless the `db_driver` config key says 'mysql' (Azure Database for MySQL); see SqlDialect. Callers get a PDO from
+ * connection() either way and write SQL both engines understand, apart from the few statements the dialect supplies.
+ *
  * TODO(privacy): no retention period is enforced yet (nothing expires old rows), and the file is not encrypted at rest;
  * rely on disk or volume encryption until the ethics approval fixes the retention and erasure policy. Per-participant
  * erasure exists (deleteParticipantData); a study-wide or time-based purge does not.
  */
 class CollectedDataDb {
 	const FILENAME = 'iemabot.sqlite';
-	const SCHEMA_VERSION = 5;
+	const SCHEMA_VERSION = 7;
 
 	const KIND_QUESTIONNAIRE = 'questionnaire';
 	const KIND_EVENT = 'event';
 
 	private static ?PDO $pdo = null;
 	private static ?string $pdoPath = null;
+	private static ?string $pdoDriver = null;
+	private static ?SqlDialect $dialect = null;
 	private static bool $reported = false;
+
+	/** The engine in use: SQLite (default) or MySQL, by the `db_driver` config key. */
+	public static function dialect(): SqlDialect {
+		$driver = (string) (Configs::get('db_driver') ?: 'sqlite');
+		if(self::$dialect === null || self::$dialect->name() !== $driver) {
+			self::$dialect = match($driver) {
+				'sqlite' => new SqliteDialect(),
+				'mysql' => new MysqlDialect(),
+				default => throw new \InvalidArgumentException("Unknown db_driver '$driver' (sqlite or mysql)"),
+			};
+		}
+		return self::$dialect;
+	}
+
+	/** Is there a database to read? (SQLite: its file exists. MySQL: the server is the database.) */
+	public static function exists(): bool {
+		return self::dialect()->exists();
+	}
+
+	/** The dialect of an open connection (the reconcile runs the SQLite backfill while the configured engine is MySQL). */
+	public static function dialectFor(PDO $pdo): SqlDialect {
+		return $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? new MysqlDialect() : new SqliteDialect();
+	}
+
+	/** An SQL statement written for SQLite (`INSERT OR IGNORE`), in the dialect of $pdo. */
+	public static function sql(PDO $pdo, string $sqliteSql): string {
+		return self::dialectFor($pdo)->insertIgnore($sqliteSql);
+	}
+
+	/**
+	 * Run $work in a transaction and commit; roll back and rethrow on any error. A deadlock or lock timeout (MySQL) runs it again,
+	 * so $work must not have effects outside the database.
+	 * @return mixed whatever $work returns
+	 */
+	public static function transact(PDO $pdo, callable $work, int $attempts = 3) {
+		for($attempt = 1; ; $attempt++) {
+			$pdo->beginTransaction();
+			try {
+				$result = $work();
+				$pdo->commit();
+				return $result;
+			}
+			catch(Throwable $e) {
+				if($pdo->inTransaction())
+					$pdo->rollBack();
+				if($attempt >= $attempts || !self::dialectFor($pdo)->isRetryable($e))
+					throw $e;
+			}
+		}
+	}
 
 	public static function isEnabled(): bool {
 		$value = Configs::get('sqlite_enabled');
@@ -70,8 +125,8 @@ class CollectedDataDb {
 	 * @throws \PDOException
 	 */
 	public static function createSnapshotCopy(): ?string {
-		if(!is_file(self::path()))
-			return null;
+		if(self::dialect()->name() !== 'sqlite' || !is_file(self::path()))
+			return null; // MySQL: Azure keeps the backups (point-in-time restore), there is no file to copy
 		// TODO(backup): see connection(). The server snapshot made here is manual; the nightly off-server backup is not set up yet, and the
 		// CSV files are gone, so this database is the only copy of the answers: schedule the backup and test a restore before real
 		// participants join.
@@ -91,6 +146,8 @@ class CollectedDataDb {
 	public static function reset(): void {
 		self::$pdo = null;
 		self::$pdoPath = null;
+		self::$pdoDriver = null;
+		self::$dialect = null;
 		self::$reported = false;
 	}
 
@@ -108,21 +165,15 @@ class CollectedDataDb {
 	 * @throws \PDOException
 	 */
 	public static function connection(): PDO {
+		$dialect = self::dialect();
 		$path = self::path();
-		if(self::$pdo !== null && self::$pdoPath === $path)
+		if(self::$pdo !== null && self::$pdoPath === $path && self::$pdoDriver === $dialect->name())
 			return self::$pdo;
 
-		$pdo = new PDO('sqlite:' . $path, null, null, [
-			PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-			PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-		]);
-		$pdo->exec('PRAGMA busy_timeout = 5000');
-		$pdo->exec('PRAGMA journal_mode = WAL');
-		// The database is the only copy of the answers: every commit must reach the disk (NORMAL can lose the last few after a power cut).
-		$pdo->exec('PRAGMA synchronous = FULL');
-		SqliteSchema::apply($pdo, self::SCHEMA_VERSION);
+		$pdo = $dialect->connect(self::SCHEMA_VERSION);
 
 		self::$pdoPath = $path;
+		self::$pdoDriver = $dialect->name();
 		return self::$pdo = $pdo;
 	}
 
@@ -152,13 +203,13 @@ class CollectedDataDb {
 	 * store is disabled, as long as a database file exists.
 	 */
 	public static function deleteStudyData(int $studyId, bool $everything): bool {
-		if(!is_file(self::path()))
+		if(!self::exists())
 			return true;
 		try {
 			$pdo = self::connection();
 			$tables = ['responses', 'web_access', 'media'];
 			if($everything)
-				array_push($tables, 'push_events', 'client_info', 'wearable_measurements', 'wearable_events', 'participant_messages', 'researcher_messages', 'sensor_data', 'sensor_chunks', 'sensor_batches');
+				array_push($tables, 'push_events', 'client_info', 'wearable_measurements', 'wearable_events', 'participant_messages', 'researcher_messages', 'sensor_data', 'sensor_chunks', 'sensor_batches', 'sensor_consent', 'sensor_device_state', 'sensor_windows');
 
 			$pdo->beginTransaction();
 			foreach($tables as $table)
@@ -185,7 +236,7 @@ class CollectedDataDb {
 	 * @param int[] $keepQuestionnaireIds the study's current questionnaires
 	 */
 	public static function deleteResponsesExceptQuestionnaires(int $studyId, array $keepQuestionnaireIds): bool {
-		if(!is_file(self::path()))
+		if(!self::exists())
 			return true;
 		try {
 			$keep = array_values(array_map('intval', $keepQuestionnaireIds));
@@ -247,14 +298,14 @@ class CollectedDataDb {
 	 */
 	public static function insertResponses(PDO $pdo, int $studyId, string $kind, ?int $questionnaireId, array $rows): int {
 		$stmt = $pdo->prepare(
-			'INSERT OR IGNORE INTO responses
+			self::sql($pdo, 'INSERT OR IGNORE INTO responses
 			 (row_hash, kind, study_id, questionnaire_id, user_id, entry_id, response_time, received_at, data)
-			 VALUES (:hash, :kind, :study, :questionnaire, :user, :entry, :responseTime, :received, :data)'
+			 VALUES (:hash, :kind, :study, :questionnaire, :user, :entry, :responseTime, :received, :data)')
 		);
 		$now = Main::getMilliseconds();
 		$inserted = 0;
-		$pdo->beginTransaction();
-		try {
+		self::transact($pdo, function() use (&$inserted, $kind, $now, $questionnaireId, $rows, $stmt, $studyId) {
+			$inserted = 0;
 			foreach($rows as $row) {
 				$json = json_encode($row, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
 				$stmt->execute([
@@ -270,12 +321,7 @@ class CollectedDataDb {
 				]);
 				$inserted += $stmt->rowCount();
 			}
-			$pdo->commit();
-		}
-		catch(Throwable $e) {
-			$pdo->rollBack();
-			throw $e;
-		}
+		});
 		return $inserted;
 	}
 
@@ -287,8 +333,8 @@ class CollectedDataDb {
 
 	public static function insertWebAccess(PDO $pdo, int $studyId, int $timestamp, string $page, string $referer, string $userAgent): int {
 		$stmt = $pdo->prepare(
-			'INSERT OR IGNORE INTO web_access (study_id, accessed_at, page, referer, user_agent)
-			 VALUES (?, ?, ?, ?, ?)'
+			self::sql($pdo, 'INSERT OR IGNORE INTO web_access (study_id, accessed_at, page, referer, user_agent)
+			 VALUES (?, ?, ?, ?, ?)')
 		);
 		$stmt->execute([$studyId, $timestamp, $page, $referer, $userAgent]);
 		return $stmt->rowCount();
@@ -315,16 +361,18 @@ class CollectedDataDb {
 		if($sha256 === false || $size === false)
 			return 0;
 		$bytes = null;
-		if(self::storesMediaContent() && $size <= self::mediaContentMaxBytes()) {
+		$packet = self::dialectFor($pdo)->maxStatementBytes($pdo); // MySQL refuses a statement above max_allowed_packet
+		$limit = $packet === null ? self::mediaContentMaxBytes() : min(self::mediaContentMaxBytes(), max(0, $packet - 1048576));
+		if(self::storesMediaContent() && $size <= $limit) {
 			$bytes = file_get_contents($path);
 			if($bytes === false)
 				$bytes = null;
 		}
 
 		$stmt = $pdo->prepare(
-			'INSERT OR IGNORE INTO media
+			self::sql($pdo, 'INSERT OR IGNORE INTO media
 			 (study_id, user_id, identifier, media_type, filename, size_bytes, sha256, uploaded_at, content)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
 		);
 		$stmt->bindValue(1, $studyId, PDO::PARAM_INT);
 		$stmt->bindValue(2, $userId);
@@ -347,7 +395,7 @@ class CollectedDataDb {
 
 	public static function insertParticipantMessage(PDO $pdo, int $studyId, string $userId, string $sender, string $content, int $sentAtMs): int {
 		$stmt = $pdo->prepare(
-			'INSERT OR IGNORE INTO participant_messages (study_id, user_id, sender, content, sent_at) VALUES (?, ?, ?, ?, ?)'
+			self::sql($pdo, 'INSERT OR IGNORE INTO participant_messages (study_id, user_id, sender, content, sent_at) VALUES (?, ?, ?, ?, ?)')
 		);
 		$stmt->execute([$studyId, $userId, $sender, $content, $sentAtMs]);
 		return $stmt->rowCount();
@@ -360,13 +408,8 @@ class CollectedDataDb {
 	}
 
 	public static function insertPushEvent(PDO $pdo, int $studyId, string $userId, string $event, int $timeMs): int {
-		// One statement, so the next sequence number cannot race with another request.
-		$stmt = $pdo->prepare(
-			'INSERT OR IGNORE INTO push_events (study_id, user_id, event, event_time, seq)
-			 SELECT :study, :user, :event, :time, COALESCE(MAX(seq) + 1, 0) FROM push_events
-			 WHERE study_id = :study AND user_id = :user AND event = :event AND event_time = :time'
-		);
-		$stmt->execute([':study' => $studyId, ':user' => $userId, ':event' => $event, ':time' => $timeMs]);
+		$stmt = $pdo->prepare(self::dialectFor($pdo)->pushEventInsert());
+		$stmt->execute([$studyId, $userId, $event, $timeMs, $studyId, $userId, $event, $timeMs]);
 		return $stmt->rowCount();
 	}
 
@@ -376,7 +419,7 @@ class CollectedDataDb {
 	 * @return ?array<array{t: int, e: string}>
 	 */
 	public static function pushEventsSince(int $studyId, string $userId, int $sinceMs): ?array {
-		if(!is_file(self::path()))
+		if(!self::exists())
 			return [];
 		try {
 			$stmt = self::connection()->prepare(
@@ -414,17 +457,9 @@ class CollectedDataDb {
 
 	/** @return int 1 if a row was added or changed, 0 if the database already had this (or newer) information */
 	public static function upsertClientInfo(PDO $pdo, int $studyId, string $userId, bool $installed, string $device, int $updatedMs): int {
-		$stmt = $pdo->prepare(
-			'INSERT INTO client_info (study_id, user_id, installed, device, updated_at)
-			 VALUES (?, ?, ?, ?, ?)
-			 ON CONFLICT(study_id, user_id) DO UPDATE SET
-			   installed = excluded.installed, device = excluded.device, updated_at = excluded.updated_at
-			 WHERE excluded.updated_at >= client_info.updated_at
-			   AND (excluded.installed != client_info.installed OR excluded.device != client_info.device
-			        OR excluded.updated_at != client_info.updated_at)'
-		);
+		$stmt = $pdo->prepare(self::dialectFor($pdo)->clientInfoUpsert());
 		$stmt->execute([$studyId, $userId, (int) $installed, $device, $updatedMs]);
-		return $stmt->rowCount();
+		return min(1, $stmt->rowCount()); // (MySQL counts an updated row as 2)
 	}
 
 	/**
@@ -471,7 +506,7 @@ class CollectedDataDb {
 		$pdo = self::connection();
 		$stmt = $pdo->prepare(
 			'SELECT 1 FROM wearable_events WHERE study_id = ? AND user_id = ? AND provider = ? AND event = ? AND detail = ?
-			 AND interval_start = ? AND interval_end = ? AND local_start = ? AND local_end = ? AND ABS(received_at - CAST(? AS INTEGER)) <= CAST(? AS INTEGER) LIMIT 1' // (text and numbers do not compare: bound values are text)
+			 AND interval_start = ? AND interval_end = ? AND local_start = ? AND local_end = ? AND ABS(received_at - CAST(? AS ' . self::dialectFor($pdo)->intType() . ')) <= CAST(? AS ' . self::dialectFor($pdo)->intType() . ') LIMIT 1' // (text and numbers do not compare in SQLite: bound values are text)
 		);
 		$stmt->execute(array_merge([$studyId, $userId, $provider, $event, $detail], $period, [$receivedMs, $repeatWindowMs]));
 		if($stmt->fetchColumn() !== false)
@@ -486,23 +521,18 @@ class CollectedDataDb {
 	 */
 	public static function insertWearableMeasurements(PDO $pdo, int $studyId, string $userId, string $provider, array $rows): int {
 		$stmt = $pdo->prepare(
-			'INSERT OR IGNORE INTO wearable_measurements
+			self::sql($pdo, 'INSERT OR IGNORE INTO wearable_measurements
 			 (study_id, user_id, provider, measurement_time, data_type, value, fetched_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)'
+			 VALUES (?, ?, ?, ?, ?, ?, ?)')
 		);
 		$inserted = 0;
-		$pdo->beginTransaction();
-		try {
+		self::transact($pdo, function() use (&$inserted, $provider, $rows, $stmt, $studyId, $userId) {
+			$inserted = 0;
 			foreach($rows as [$time, $type, $value, $fetchedAt]) {
 				$stmt->execute([$studyId, $userId, $provider, $time, $type, $value, $fetchedAt]);
 				$inserted += $stmt->rowCount();
 			}
-			$pdo->commit();
-		}
-		catch(Throwable $e) {
-			$pdo->rollBack();
-			throw $e;
-		}
+		});
 		return $inserted;
 	}
 
@@ -525,23 +555,18 @@ class CollectedDataDb {
 	 */
 	public static function insertWearableEvents(PDO $pdo, int $studyId, array $rows): int {
 		$stmt = $pdo->prepare(
-			'INSERT OR IGNORE INTO wearable_events
+			self::sql($pdo, 'INSERT OR IGNORE INTO wearable_events
 			 (study_id, user_id, provider, event, detail, received_at, interval_start, interval_end, local_start, local_end)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
 		);
 		$inserted = 0;
-		$pdo->beginTransaction();
-		try {
+		self::transact($pdo, function() use (&$inserted, $rows, $stmt, $studyId) {
+			$inserted = 0;
 			foreach($rows as $row) {
 				$stmt->execute(array_merge([$studyId], $row));
 				$inserted += $stmt->rowCount();
 			}
-			$pdo->commit();
-		}
-		catch(Throwable $e) {
-			$pdo->rollBack();
-			throw $e;
-		}
+		});
 		return $inserted;
 	}
 
@@ -566,26 +591,15 @@ class CollectedDataDb {
 	 * @return int rows added or whose state changed (an identical row counts as 0)
 	 */
 	public static function upsertResearcherMessages(PDO $pdo, int $studyId, string $userId, array $rows): int {
-		$stmt = $pdo->prepare(
-			'INSERT INTO researcher_messages (study_id, user_id, sender, content, sent_at, state, delivered, read_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-			 ON CONFLICT (study_id, user_id, sent_at) DO UPDATE SET
-			   state = excluded.state, delivered = excluded.delivered, read_at = excluded.read_at
-			 WHERE state IS NOT excluded.state OR delivered IS NOT excluded.delivered OR read_at IS NOT excluded.read_at'
-		);
+		$stmt = $pdo->prepare(self::dialectFor($pdo)->researcherMessageUpsert());
 		$changed = 0;
-		$pdo->beginTransaction();
-		try {
+		self::transact($pdo, function() use (&$changed, $rows, $stmt, $studyId, $userId) {
+			$changed = 0;
 			foreach($rows as [$sender, $content, $sentAt, $state, $delivered, $readAt]) {
 				$stmt->execute([$studyId, $userId, $sender, $content, $sentAt, $state, $delivered, $readAt]);
-				$changed += $stmt->rowCount();
+				$changed += min(1, $stmt->rowCount());
 			}
-			$pdo->commit();
-		}
-		catch(Throwable $e) {
-			$pdo->rollBack();
-			throw $e;
-		}
+		});
 		return $changed;
 	}
 
@@ -598,27 +612,23 @@ class CollectedDataDb {
 
 	/**
 	 * Remove every row of one participant from every table that records who a row belongs to (a table with `study_id` and `user_id`
-	 * columns, so a table added later is covered without touching this). Deleted content is overwritten (`secure_delete`) and the
+	 * columns, so a table added later is covered without touching this). On SQLite deleted content is overwritten (`secure_delete`) and the
 	 * write-ahead log is emptied, so it does not linger in the database file. Runs even when the store is disabled, as long as a
 	 * database exists. Unlike the mirror writes this throws: the researcher must know it did not work.
 	 * @return array<string, int> rows removed per table (only tables that had any)
 	 */
 	public static function deleteParticipantData(int $studyId, string $userId): array {
-		if(!is_file(self::path()))
+		if(!self::exists())
 			return [];
 		$pdo = self::connection();
-		$tables = [];
-		foreach($pdo->query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")->fetchAll(PDO::FETCH_COLUMN) as $table) {
-			$columns = array_column($pdo->query('PRAGMA table_info("' . str_replace('"', '""', $table) . '")')->fetchAll(PDO::FETCH_ASSOC), 'name');
-			if(in_array('study_id', $columns, true) && in_array('user_id', $columns, true))
-				$tables[] = $table;
-		}
+		$dialect = self::dialect();
+		$tables = $dialect->participantTables($pdo);
 		$removed = [];
-		$pdo->exec('PRAGMA secure_delete = ON');
+		$dialect->beforeErase($pdo);
 		$pdo->beginTransaction();
 		try {
 			foreach($tables as $table) {
-				$stmt = $pdo->prepare('DELETE FROM "' . str_replace('"', '""', $table) . '" WHERE study_id = ? AND user_id = ?');
+				$stmt = $pdo->prepare('DELETE FROM ' . $dialect->quoteIdentifier($table) . ' WHERE study_id = ? AND user_id = ?');
 				$stmt->execute([$studyId, $userId]);
 				if($stmt->rowCount() > 0)
 					$removed[$table] = $stmt->rowCount();
@@ -630,13 +640,13 @@ class CollectedDataDb {
 				$pdo->rollBack();
 			throw $e;
 		}
-		$pdo->exec('PRAGMA wal_checkpoint(TRUNCATE)');
+		$dialect->afterErase($pdo);
 		return $removed;
 	}
 
 	/** Does the study hold any stored rows for this file ("events", "web_access" or a questionnaire id)? */
 	public static function hasResponses(int $studyId, string $identifier): bool {
-		if(!is_file(self::path()))
+		if(!self::exists())
 			return false;
 		try {
 			$pdo = self::connection();

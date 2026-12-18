@@ -1,19 +1,32 @@
 /**
- * Settings sub-panel for phone sensing in the Android app (lib/phoneSensing.ts): lists what the study
- * collects from the phone, whether it is working, and offers the Android permission each sensor still
- * needs (Physical activity dialog, Usage access settings), and when the data is sent: the study's upload
- * rule, the participant's "Wait for Wi-Fi" switch where the study offers it, and the last upload.
+ * Settings sub-panel for phone sensing in the Android app (lib/phoneSensing.ts): one row per sensor the study
+ * collects (components/SensingUnitRow.tsx: what it records, when, locked when the study requires it, a switch when the
+ * participant decides, the next Android permission it needs), and when the data is sent: the study's upload rule, the
+ * participant's "Wait for Wi-Fi" switch where the study offers it, and the last upload.
+ *
+ * `units` comes from the phone (sensingUnits()). Until it answers, or if it cannot, the four original sensors are listed
+ * from the study's settings and the phone's status, as before.
  */
 
 import { Activity, Check, AlertTriangle, Sun, Smartphone, Move, Settings as SettingsIcon, Wifi } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { cn } from '../lib/utils';
 import { t } from '../lib/i18n';
-import { participantCanChooseNetwork, type PhoneSensingSettings, type PhoneSensingStatus, type UploadNetwork } from '../lib/phoneSensing';
+import {
+  participantCanChooseNetwork, type PermissionKind, type PhoneSensingSettings, type PhoneSensingStatus, type UnitStatus, type UploadNetwork,
+} from '../lib/phoneSensing';
+import type { SensingUnit } from '../lib/sensingCapabilities';
+import { SensingUnitRow } from './SensingUnitRow';
 
 export interface PhoneSensingPanelProps {
   settings: PhoneSensingSettings;
   status: PhoneSensingStatus | null;
+  /** Every sensor the study collects as the phone sees it; null until the phone answers (or in a browser). */
+  units: UnitStatus[] | null;
+  /** The participant switched an optional sensor. */
+  onConsent: (unit: SensingUnit, on: boolean) => void;
+  /** The participant asked for the first permission a sensor still needs. */
+  onPermission: (kind: PermissionKind) => void;
   onAllowActivity: () => void;
   onOpenUsageAccess: () => void;
   /** The participant switched "Wait for Wi-Fi" (only offered when the study allows the choice). */
@@ -37,14 +50,14 @@ interface Row {
   action?: { label: string; onClick: () => void };
 }
 
-export function PhoneSensingPanel({ settings, status, onAllowActivity, onOpenUsageAccess, onWaitForWifi }: PhoneSensingPanelProps) {
+export function PhoneSensingPanel({ settings, status, units, onConsent, onPermission, onAllowActivity, onOpenUsageAccess, onWaitForWifi }: PhoneSensingPanelProps) {
   // What the phone follows (the participant's choice included); the study's rule until the phone reports.
   const network = status?.uploadNetwork ?? settings.uploadNetwork;
   const hours = status?.wifiFallbackHours ?? settings.wifiFallbackHours;
   const canChoose = participantCanChooseNetwork(settings);
   const waitForWifi = network !== 'any';
   const rows: Row[] = [];
-  if (settings.light) {
+  if (!units && settings.light) {
     const ok = status?.lightSensor !== false;
     rows.push({
       key: 'light', icon: <Sun size={18} aria-hidden="true" />, title: t('pwa_sensing_light_title'),
@@ -52,7 +65,7 @@ export function PhoneSensingPanel({ settings, status, onAllowActivity, onOpenUsa
       ok, problem: ok ? undefined : t('pwa_sensing_light_problem'),
     });
   }
-  if (settings.activity) {
+  if (!units && settings.activity) {
     const noServices = status != null && !status.playServices;
     const granted = status?.activityPermission === 'granted';
     rows.push({
@@ -66,7 +79,7 @@ export function PhoneSensingPanel({ settings, status, onAllowActivity, onOpenUsa
       action: !noServices && !granted ? { label: t('pwa_sensing_allow'), onClick: onAllowActivity } : undefined,
     });
   }
-  if (settings.accelerometer) {
+  if (!units && settings.accelerometer) {
     const ok = status?.accelerometer !== false;
     rows.push({
       key: 'accelerometer', icon: <Move size={18} aria-hidden="true" />, title: t('pwa_sensing_motion_title'),
@@ -74,7 +87,7 @@ export function PhoneSensingPanel({ settings, status, onAllowActivity, onOpenUsa
       ok, problem: ok ? undefined : t('pwa_sensing_motion_problem'),
     });
   }
-  if (settings.usage) {
+  if (!units && settings.usage) {
     const granted = status?.usageAccess === true;
     rows.push({
       key: 'usage', icon: <Smartphone size={18} aria-hidden="true" />, title: t('pwa_sensing_usage_title'),
@@ -94,7 +107,8 @@ export function PhoneSensingPanel({ settings, status, onAllowActivity, onOpenUsa
       <p className="text-sm text-on-surface-variant leading-relaxed">
         {t('pwa_sensing_intro')}
       </p>
-      <ul className="flex flex-col gap-2">
+      {(units?.length || rows.length) ? <ul className="flex flex-col gap-2" aria-label={t('pwa_sensing_list_label')}>
+        {units?.map((u) => <SensingUnitRow key={u.unit} unit={u} onConsent={onConsent} onPermission={onPermission} />)}
         {rows.map((r) => (
           <li key={r.key} className="flex items-start gap-3 px-3 py-3 rounded-xl bg-surface-container-high dark:bg-surface-container-highest">
             <span className={cn('p-2 rounded-full shrink-0',
@@ -120,7 +134,8 @@ export function PhoneSensingPanel({ settings, status, onAllowActivity, onOpenUsa
             </div>
           </li>
         ))}
-      </ul>
+      </ul> : null}
+      {!units && rows.length === 0 && <p className="text-xs text-on-surface-variant">{t('pwa_sensing_unreadable')}</p>}
       <div className="px-3 py-3 rounded-xl bg-surface-container-high dark:bg-surface-container-highest flex flex-col gap-2">
         {canChoose ? (
           <button onClick={() => onWaitForWifi(!waitForWifi)} role="switch" aria-checked={waitForWifi}
@@ -140,6 +155,9 @@ export function PhoneSensingPanel({ settings, status, onAllowActivity, onOpenUsa
       </div>
       <p className="text-xs text-on-surface-variant">
         {t('pwa_sensing_footer')}
+      </p>
+      <p className="text-xs text-on-surface-variant">
+        {t('pwa_sensing_phone_info')}
       </p>
     </div>
   );

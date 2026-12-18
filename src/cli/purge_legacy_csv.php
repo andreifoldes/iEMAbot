@@ -17,6 +17,11 @@ require_once dirname(__FILE__, 2) . '/backend/autoload.php';
 use backend\sqlite\CollectedDataDb;
 use backend\sqlite\LegacyCsvPurge;
 
+if(CollectedDataDb::dialect()->name() !== 'sqlite') {
+	fwrite(STDERR, "db_driver is mysql: the purge is verified against a SQLite backup copy, which a MySQL server does not have. Not available.\n");
+	exit(1);
+}
+
 $apply = in_array('--apply', $argv, true);
 $backup = '';
 $days = LegacyCsvPurge::MIN_AGE_DAYS;

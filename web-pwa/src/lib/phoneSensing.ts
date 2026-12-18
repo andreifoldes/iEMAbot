@@ -10,6 +10,7 @@
 import { isNativeApp } from './platform.ts';
 import { getOrCreateDeviceToken } from './deviceBinding.ts';
 import type { EsmiraStudy } from '../types';
+import { sensingPlan, type SensingUnit, type ConsentMode, type WindowMode } from './sensingCapabilities.ts';
 
 export type UsageMode = '' | 'daily' | 'events' | 'both';
 /** When sensed data is uploaded: any connection, Wi-Fi with mobile data after waiting, or Wi-Fi only. */
@@ -46,7 +47,33 @@ export interface PhoneSensingStatus {
   wifiFallbackHours?: number;
 }
 
+/** What a participant may still have to allow before a sensor can record. Order matters: location needs the first, then the second. */
+export type PermissionKind = 'activity' | 'location' | 'background_location' | 'calls' | 'usage_access';
+
+/**
+ * One sensor as the phone sees it (PhoneSensing plugin, `units` / `setConsent` / `requestPermission`): what the study asked of
+ * it, whether it may record now, which provider tier it runs on and what is still missing. The Settings menu is built from this.
+ */
+export interface UnitStatus {
+  unit: SensingUnit;
+  consent: ConsentMode;
+  window: WindowMode;
+  /** May record now: required, or optional and switched on by the participant. */
+  on: boolean;
+  /** The phone can sense it at all (the hardware or the provider exists). */
+  available: boolean;
+  /** The provider in use: 'gms' (Google Play services), 'platform' (Android's own), 'raw' (basic fallback) or 'none'. */
+  tier: 'gms' | 'platform' | 'raw' | 'none';
+  /** Permissions still to be granted, in the order to ask. Empty when the sensor is ready. */
+  needs: PermissionKind[];
+  /** Epoch ms of the newest reading, 0 if none yet. */
+  lastSampleAt: number;
+}
+
 interface PhoneSensingPlugin {
+  units(): Promise<{ units: UnitStatus[] }>;
+  setConsent(opts: { unit: SensingUnit; on: boolean }): Promise<{ units: UnitStatus[] }>;
+  requestPermission(opts: { kind: PermissionKind }): Promise<{ units: UnitStatus[] }>;
   configure(opts: Record<string, unknown>): Promise<PhoneSensingStatus>;
   status(): Promise<PhoneSensingStatus>;
   requestActivityPermission(): Promise<PhoneSensingStatus>;
@@ -88,7 +115,9 @@ export function sensingSettings(study: EsmiraStudy | null | undefined): PhoneSen
     wifiFallbackHours: intIn(study.phoneSensingWifiFallbackHours, 1, 168, 24),
     participantNetwork: study.phoneSensingParticipantNetwork !== false,
   };
-  return s.light || s.activity || s.accelerometer || s.usage ? s : null;
+  // A study that collects only the newer sensors (battery, screen, steps, location, Wi-Fi, calls) has settings too:
+  // the Settings page and the upload rule apply to it just the same.
+  return s.light || s.activity || s.accelerometer || s.usage || sensingPlan(study, 'native').units.length > 0 ? s : null;
 }
 
 // The participant's own choice (Phone sensing panel), per study and participant, kept on the device.
@@ -123,6 +152,21 @@ export async function chooseUploadNetwork(settings: PhoneSensingSettings, studyI
   } catch { return null; }
 }
 
+/**
+ * The per-sensor part of the study's settings, as the phone takes them (see sensingPlan): which sensors, which the participant
+ * decides on, each one's window, and the sampling intervals. Empty for a study that senses nothing from phones.
+ */
+export function unitSettings(study: EsmiraStudy): Record<string, unknown> {
+  const plan = sensingPlan(study, 'native');
+  return {
+    units: plan.units.map((u) => ({ unit: u.unit, consent: u.consent, window: u.window })),
+    locationMinutes: intIn(study.phoneSensingLocationMinutes, 1, 60, 5),
+    locationCoarse: study.phoneSensingLocationCoarse === true,
+    wifiMinutes: intIn(study.phoneSensingWifiMinutes, 5, 120, 15),
+    lightMinutes: intIn(study.phoneSensingLightMinutes, 1, 60, 5),
+  };
+}
+
 /** What the participant still has to allow for the study's sensors to work. */
 export function missingPermissions(settings: PhoneSensingSettings | null, status: PhoneSensingStatus | null): { activity: boolean; usage: boolean } {
   if (!settings || !status) return { activity: false, usage: false };
@@ -142,6 +186,8 @@ export async function configurePhoneSensing(args: {
   userId: string;
   accessKey: string;
   promptTimes: number[];
+  /** When each upcoming questionnaire can be answered, epoch ms: from its signal until its window closes. */
+  promptWindows?: Array<{ start: number; end: number }>;
 }): Promise<PhoneSensingStatus | null> {
   const p = plugin();
   if (!p) return null;
@@ -163,6 +209,8 @@ export async function configurePhoneSensing(args: {
       uploadNetwork: s ? uploadNetworkFor(s, args.study.id, args.userId) : 'wifi_preferred',
       wifiFallbackHours: s?.wifiFallbackHours ?? 24,
       promptTimes: s?.accelerometer ? args.promptTimes : [],
+      ...unitSettings(args.study),
+      promptWindows: args.promptWindows ?? [],
     });
   } catch {
     return null; // never let sensing break the questionnaire flow
@@ -187,9 +235,31 @@ export async function openUsageAccessSettings(): Promise<boolean> {
 
 /** Report an opened / finished questionnaire (ambient light, current activity, accelerometer window). */
 export async function recordPromptEvent(study: EsmiraStudy | null | undefined, event: PromptEvent, questionnaireId: number, questionnaire: string): Promise<void> {
+  // The phone needs to know when a questionnaire is in front of the participant if it writes prompt rows (light, activity,
+  // accelerometer) or if any sensor records only while the participant is answering (window `response`).
   const s = sensingSettings(study);
-  if (!s || !(s.light || s.activity || s.accelerometer)) return;
+  const legacy = !!s && (s.light || s.activity || s.accelerometer);
+  const responseWindow = sensingPlan(study, 'native').units.some((u) => u.window === 'response');
+  if (!legacy && !responseWindow) return;
   try { await plugin()?.promptEvent({ event, questionnaireId, questionnaire }); } catch { /* best effort */ }
+}
+
+/** Every sensor the study collects, as the phone sees it; null in the web app (no sensors) or when the phone does not answer. */
+export async function sensingUnits(): Promise<UnitStatus[] | null> {
+  try { return (await plugin()?.units())?.units ?? null; } catch { return null; }
+}
+
+/** The participant switched an optional sensor on or off in Settings. Returns the new state, or null. */
+export async function setSensingConsent(unit: SensingUnit, on: boolean): Promise<UnitStatus[] | null> {
+  try { return (await plugin()?.setConsent({ unit, on }))?.units ?? null; } catch { return null; }
+}
+
+/**
+ * Shows Android's dialog for one kind of permission (usage access is a settings screen, see openUsageAccessSettings).
+ * Returns the new state of all sensors, or null.
+ */
+export async function requestSensingPermission(kind: PermissionKind): Promise<UnitStatus[] | null> {
+  try { return (await plugin()?.requestPermission({ kind }))?.units ?? null; } catch { return null; }
 }
 
 /** Sign-out / leaving the study: stop sensing and drop what has not been uploaded. */

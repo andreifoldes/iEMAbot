@@ -198,7 +198,7 @@
 	"pwa_sensing_activity_title": "Fyysinen aktiivisuus",
 	"pwa_sensing_activity_waiting": "Odotetaan lupaasi.",
 	"pwa_sensing_allow": "Salli",
-	"pwa_sensing_footer": "Kerätyt tiedot lähetetään tutkimuspalvelimelle taustalla. Kyselylomakkeeseen annetut vastaukset lähetetään aina välittömästi minkä tahansa yhteyden kautta. Poistuminen tutkimuksesta pysäyttää kokoelman ja poistaa kaiken, mitä ei ole vielä lähetetty.",
+	"pwa_sensing_footer": "Kerätyt tiedot lähetetään tutkimuspalvelimelle taustalla. Kyselylomakkeeseen annetut vastaukset lähetetään aina välittömästi minkä tahansa yhteyden kautta.",
 	"pwa_sensing_intro": "Tämä tutkimus kerää joitakin tietoja puhelimesta ymmärtääksesi hetkiä kyselylomakkeen ympärillä. Täällä voit nähdä, mitä on kerätty ja onko se toimii.",
 	"pwa_sensing_last_sent": "Viimeksi lähetetty: %s",
 	"pwa_sensing_light_detail": "Kuinka kirkas se on ympärilläsi, mitataan, kun avaat ja lopetat kyselylomakkeen.",
