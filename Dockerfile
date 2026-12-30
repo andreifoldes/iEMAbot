@@ -14,7 +14,7 @@
 # npm run prod
 
 # php:8.5.14-apache
-FROM php:8.5.14-apache@sha256:52245f6a7419677c7564380cd0ea12910198550b8bf041de9726ab13aabac570
+FROM php:8.5.14-apache@sha256:482f5e761acf3dae9115046094165205ec33f6492de9d0f1fc714a634f2b2d5e
 # mlocati/docker-php-extension-installer 2.13.2 (the checksum is of the release asset install-php-extensions)
 ADD --chmod=0755 --checksum=sha256:27fa8d80bd4e22feb9ddcadff1ca40c8f3e8ea942eb2dd8f446ed1afd2f2f0ab https://github.com/mlocati/docker-php-extension-installer/releases/download/2.13.2/install-php-extensions /usr/local/bin/
 # gmp + mbstring + curl are required by minishlink/web-push (VAPID signing,
